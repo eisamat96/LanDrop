@@ -1,7 +1,22 @@
 package dev.emili.landrop
 
+import co.touchlab.kermit.Logger
+import dev.emili.landrop.core.AckRequest
+import dev.emili.landrop.core.ItemDto
+import dev.emili.landrop.core.Kind
+import dev.emili.landrop.core.OutboxResponse
+import dev.emili.landrop.core.PairRequest
+import dev.emili.landrop.core.PairResponse
 import dev.emili.landrop.core.PingResponse
+import dev.emili.landrop.core.db.Direction
+import dev.emili.landrop.core.db.ItemEntity
+import dev.emili.landrop.core.db.LanDropDatabase
+import dev.emili.landrop.core.db.PeerEntity
+import dev.emili.landrop.core.db.toIncoming
 import dev.emili.landrop.core.net.LanDropJson
+import dev.emili.landrop.core.sanitizeFileName
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.application.Application
 import io.ktor.server.application.install
@@ -10,12 +25,37 @@ import io.ktor.server.engine.embeddedServer
 import io.ktor.server.engine.sslConnector
 import io.ktor.server.netty.Netty
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.server.request.receive
+import io.ktor.server.request.receiveStream
 import io.ktor.server.response.respond
+import io.ktor.server.response.respondFile
+import io.ktor.server.routing.RoutingCall
 import io.ktor.server.routing.get
+import io.ktor.server.routing.post
+import io.ktor.server.routing.put
 import io.ktor.server.routing.routing
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
+
+private val log = Logger.withTag("Server")
+
+/** Everything the HTTP routes need; implemented by the desktop app and by tests. */
+class ServerContext(
+    val desktopName: String,
+    val db: LanDropDatabase,
+    val pairing: PairingManager,
+    /** Received files go here (`~/Downloads/LanDrop`). */
+    val inbox: File,
+    val onReceived: (ItemEntity) -> Unit = {},
+    val now: () -> Long = System::currentTimeMillis,
+)
+
+typealias LanDropServer = EmbeddedServer<*, *>
 
 /** HTTPS-only server: there is no plain HTTP connector at all. */
-fun startServer(identity: Identity, port: Int, desktopName: String) = embeddedServer(
+fun startServer(identity: Identity, port: Int, context: ServerContext): LanDropServer = embeddedServer(
     Netty,
     configure = {
         sslConnector(
@@ -28,14 +68,111 @@ fun startServer(identity: Identity, port: Int, desktopName: String) = embeddedSe
             host = "0.0.0.0"
         }
     },
-    module = { landropModule(desktopName) },
+    module = { landropModule(context) },
 ).start(wait = false)
 
-fun Application.landropModule(desktopName: String) {
+fun Application.landropModule(ctx: ServerContext) {
     install(ContentNegotiation) { json(LanDropJson) }
     routing {
-        get("/ping") { call.respond(PingResponse(desktopName)) }
+        post("/pair") {
+            val request = call.receive<PairRequest>()
+            if (!ctx.pairing.consume(request.code)) {
+                log.w { "Rejected pairing attempt" }
+                return@post call.respond(HttpStatusCode.Forbidden)
+            }
+            val token = randomToken()
+            val name = request.deviceName.take(64).ifBlank { "Phone" }
+            ctx.db.peers().upsert(PeerEntity(id = UUID.randomUUID().toString(), name = name, token = sha256Hex(token), pairedAt = ctx.now()))
+            log.i { "Paired with $name" }
+            ctx.pairing.notifyPaired(name)
+            call.respond(PairResponse(token, ctx.desktopName))
+        }
+        get("/ping") {
+            call.withPeer(ctx) { call.respond(PingResponse(ctx.desktopName)) }
+        }
+        get("/outbox") {
+            call.withPeer(ctx) {
+                val items = ctx.db.items().pendingOut().filter { item ->
+                    if (item.kind != Kind.FILE) return@filter true
+                    val exists = item.localPath?.let { File(it).isFile } == true
+                    if (!exists && item.error == null) ctx.db.items().setError(item.id, "File no longer exists")
+                    exists
+                }
+                call.respond(OutboxResponse(items.map { it.toDto() }))
+            }
+        }
+        get("/files/{id}") {
+            call.withPeer(ctx) {
+                val item = ctx.db.items().get(call.parameters["id"].orEmpty())
+                val file = item?.takeIf { it.direction == Direction.OUT && it.kind == Kind.FILE }?.localPath?.let(::File)
+                if (file == null || !file.isFile) return@withPeer call.respond(HttpStatusCode.NotFound)
+                call.respondFile(file)
+            }
+        }
+        post("/ack") {
+            call.withPeer(ctx) {
+                val ids = call.receive<AckRequest>().ids
+                ctx.db.items().markDelivered(ids, ctx.now())
+                call.respond(HttpStatusCode.NoContent)
+            }
+        }
+        post("/items") {
+            call.withPeer(ctx) { peer ->
+                val dto = call.receive<ItemDto>()
+                if (dto.kind == Kind.FILE || dto.text.isNullOrEmpty()) return@withPeer call.respond(HttpStatusCode.BadRequest)
+                val item = dto.toIncoming(peer.name, null, ctx.now())
+                if (ctx.db.items().insert(item) != -1L) ctx.onReceived(item)
+                call.respond(HttpStatusCode.NoContent)
+            }
+        }
+        put("/files/{id}") {
+            call.withPeer(ctx) { peer ->
+                val id = call.parameters["id"].orEmpty()
+                runCatching { UUID.fromString(id) }.getOrNull() ?: return@withPeer call.respond(HttpStatusCode.BadRequest)
+                if (ctx.db.items().get(id) != null) return@withPeer call.respond(HttpStatusCode.NoContent) // already have it
+                val name = sanitizeFileName(call.request.queryParameters["name"])
+                val mime = call.request.queryParameters["mime"]
+                val createdAt = call.request.queryParameters["createdAt"]?.toLongOrNull() ?: ctx.now()
+                val target = withContext(Dispatchers.IO) { receiveToInbox(call, ctx.inbox, id, name) }
+                val item = ItemDto(id, createdAt, Kind.FILE, fileName = target.name, mime = mime, size = target.length())
+                    .toIncoming(peer.name, target.absolutePath, ctx.now())
+                if (ctx.db.items().insert(item) != -1L) ctx.onReceived(item)
+                call.respond(HttpStatusCode.NoContent)
+            }
+        }
     }
 }
 
-typealias LanDropServer = EmbeddedServer<*, *>
+/** Streams the body to a `.part` file, then renames it to a free name. A broken upload leaves nothing behind. */
+private suspend fun receiveToInbox(call: RoutingCall, inbox: File, id: String, name: String): File {
+    inbox.mkdirs()
+    val part = File(inbox, ".landrop-$id.part")
+    try {
+        call.receiveStream().use { input -> part.outputStream().use { input.copyTo(it, 64 * 1024) } }
+        synchronized(inbox) {
+            val target = freeName(inbox, name)
+            if (!part.renameTo(target)) error("Could not move upload into $inbox")
+            return target
+        }
+    } finally {
+        part.delete()
+    }
+}
+
+/** `photo.jpg`, then `photo (1).jpg`, `photo (2).jpg`… */
+fun freeName(dir: File, name: String): File {
+    val dot = name.lastIndexOf('.').takeIf { it > 0 } ?: name.length
+    val stem = name.substring(0, dot)
+    val ext = name.substring(dot)
+    return generateSequence(0) { it + 1 }
+        .map { n -> File(dir, if (n == 0) name else "$stem ($n)$ext") }
+        .first { !it.exists() }
+}
+
+private suspend fun RoutingCall.withPeer(ctx: ServerContext, block: suspend (PeerEntity) -> Unit) {
+    val token = request.headers[HttpHeaders.Authorization]?.removePrefix("Bearer ")?.trim()
+    val peer = token?.takeIf { it.isNotEmpty() }?.let { ctx.db.peers().byToken(sha256Hex(it)) }
+    if (peer == null) return respond(HttpStatusCode.Unauthorized)
+    ctx.db.peers().seen(peer.id, request.local.remoteAddress, ctx.now())
+    block(peer)
+}

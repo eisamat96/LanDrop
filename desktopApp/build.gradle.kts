@@ -19,9 +19,12 @@ dependencies {
     implementation(libs.ktor.tls.certificates)
     implementation(libs.jmdns)
     implementation(libs.zxing.core)
+    implementation(libs.dbus.java.core)
+    implementation(libs.dbus.java.transport)
 
     testImplementation(kotlin("test"))
     testImplementation(libs.coroutines.test)
+    testImplementation(libs.ktor.server.test.host)
 }
 
 // jpackage isn't in every JDK (the Android Studio JBR lacks it), so packaging uses a provisioned Temurin

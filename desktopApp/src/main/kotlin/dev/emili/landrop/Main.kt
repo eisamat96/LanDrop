@@ -1,21 +1,63 @@
 package dev.emili.landrop
 
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.draganddrop.dragAndDropTarget
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.vector.rememberVectorPainter
-import androidx.compose.ui.window.Tray
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draganddrop.DragAndDropEvent
+import androidx.compose.ui.draganddrop.DragAndDropTarget
+import androidx.compose.ui.draganddrop.awtTransferable
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
+import androidx.compose.ui.window.rememberWindowState
 import co.touchlab.kermit.Logger
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
+import com.google.zxing.qrcode.QRCodeWriter
 import dev.emili.landrop.core.Protocol
+import dev.emili.landrop.core.db.Direction
+import dev.emili.landrop.dbus.SessionBus
+import dev.emili.landrop.dbus.TrayAction
+import dev.emili.landrop.ui.HistoryScreen
 import dev.emili.landrop.ui.LanDropTheme
-import dev.emili.landrop.ui.StatusScreen
+import java.awt.datatransfer.DataFlavor
+import java.awt.image.BufferedImage
 import java.io.File
-import java.net.InetAddress
+import kotlin.system.exitProcess
 
 fun dataDir(): File {
     val base = System.getenv("XDG_DATA_HOME")?.takeIf { it.isNotBlank() }
@@ -23,32 +65,199 @@ fun dataDir(): File {
     return File(base, "landrop")
 }
 
+/** `~/Downloads/LanDrop` (XDG download dir; the Spanish locale calls it ~/Descargas). */
+fun inboxDir(): File {
+    System.getenv("LANDROP_INBOX")?.takeIf { it.isNotBlank() }?.let { return File(it) }
+    val xdg = runCatching {
+        val p = ProcessBuilder("xdg-user-dir", "DOWNLOAD").start()
+        p.inputStream.readBytes().decodeToString().trim().also { p.waitFor() }
+    }.getOrNull()?.takeIf { it.isNotBlank() && it != System.getProperty("user.home") }
+    return File(xdg ?: (System.getProperty("user.home") + "/Downloads"), "LanDrop")
+}
+
 fun main(args: Array<String>) {
-    val identity = Identity.loadOrCreate(dataDir())
-    val name = InetAddress.getLocalHost().hostName
+    val bus = SessionBus.connect()
+    lateinit var app: DesktopApp
+    if (bus != null && !bus.claimSingleInstance { app.show() }) {
+        Logger.i { "LanDrop is already running; asked it to show its window" }
+        bus.close()
+        exitProcess(0)
+    }
     val port = System.getenv("LANDROP_PORT")?.toIntOrNull() ?: Protocol.DEFAULT_PORT
-    val server = startServer(identity, port, name)
-    Logger.i { "Listening on https://0.0.0.0:$port, fingerprint ${identity.fingerprint}" }
+    app = DesktopApp(dataDir(), inboxDir(), port, bus)
+    app.windowVisible.value = "--hidden" !in args
+    app.start()
+
+    val trayShown = bus?.showTray(
+        onActivate = app::show,
+        actions = listOf(
+            TrayAction("Open LanDrop") { app.show() },
+            TrayAction("Send clipboard to phone") { app.sendClipboard() },
+            TrayAction("Pair a phone…") { app.show(); app.pairingOpen.value = true },
+            null,
+            TrayAction("Quit") { app.quitRequested.value = true },
+        ),
+    ) == true
+    if (!trayShown) app.windowVisible.value = true // no tray: never start invisible
 
     application {
-        var visible by remember { mutableStateOf("--hidden" !in args) }
-        val quit = {
-            server.stop(500, 1000)
-            exitApplication()
+        val visible by app.windowVisible.collectAsState()
+        val quit by app.quitRequested.collectAsState()
+        LaunchedEffect(quit) {
+            if (quit) {
+                app.stop()
+                exitApplication()
+            }
         }
-        Tray(
-            icon = rememberVectorPainter(Icons.Default.SwapVert),
-            tooltip = "LanDrop",
-            onAction = { visible = true },
-            menu = {
-                Item("Open", onClick = { visible = true })
-                Item("Quit", onClick = quit)
-            },
-        )
-        Window(onCloseRequest = { visible = false }, visible = visible, title = "LanDrop") {
-            LanDropTheme {
-                StatusScreen(listOf("Listening on port $port", "Desktop: $name", "Fingerprint: ${identity.fingerprint}"))
+        Window(
+            onCloseRequest = { if (trayShown) app.windowVisible.value = false else app.quitRequested.value = true },
+            visible = visible,
+            title = "LanDrop",
+            state = rememberWindowState(size = DpSize(560.dp, 760.dp)),
+        ) {
+            LanDropTheme { DesktopScreen(app) }
+        }
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun DesktopScreen(app: DesktopApp) {
+    val items by app.db.items().observeAll().collectAsState(emptyList())
+    val peers by app.db.peers().observeAll().collectAsState(emptyList())
+    val message by app.message.collectAsState()
+    val pairingOpen by app.pairingOpen.collectAsState()
+    var devicesOpen by remember { mutableStateOf(false) }
+    var dragging by remember { mutableStateOf(false) }
+
+    val waiting = items.count { it.direction == Direction.OUT && !it.delivered }
+    val banner = message ?: when {
+        peers.isEmpty() -> "No phone paired yet. Click the QR icon to pair one."
+        waiting > 0 -> "$waiting waiting for ${peers.last().name}: it picks them up when you open LanDrop there, tap the tile, or within ~15 min on Wi-Fi."
+        else -> null
+    }
+
+    val dropTarget = remember {
+        object : DragAndDropTarget {
+            override fun onEntered(event: DragAndDropEvent) { dragging = true }
+            override fun onExited(event: DragAndDropEvent) { dragging = false }
+            override fun onEnded(event: DragAndDropEvent) { dragging = false }
+            override fun onDrop(event: DragAndDropEvent): Boolean {
+                dragging = false
+                val t = event.awtTransferable
+                if (t.isDataFlavorSupported(DataFlavor.javaFileListFlavor)) {
+                    @Suppress("UNCHECKED_CAST")
+                    app.sendFiles(t.getTransferData(DataFlavor.javaFileListFlavor) as List<File>)
+                    return true
+                }
+                if (t.isDataFlavorSupported(DataFlavor.stringFlavor)) {
+                    app.send(t.getTransferData(DataFlavor.stringFlavor) as String)
+                    return true
+                }
+                return false
             }
         }
     }
+
+    Box(Modifier.fillMaxSize().dragAndDropTarget(shouldStartDragAndDrop = { true }, target = dropTarget)) {
+        HistoryScreen(
+            items = items,
+            actions = app,
+            targetName = peers.lastOrNull()?.name ?: "phone",
+            banner = banner,
+            topActions = {
+                IconButton(onClick = { app.pairingOpen.value = true }) { Icon(Icons.Default.QrCode2, "Pair a phone") }
+                IconButton(onClick = { devicesOpen = true }) { Icon(Icons.Default.PhoneAndroid, "Devices and settings") }
+            },
+        )
+        if (dragging) {
+            Box(
+                Modifier.fillMaxSize().background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+                    .border(3.dp, MaterialTheme.colorScheme.primary),
+                contentAlignment = Alignment.Center,
+            ) { Text("Drop to send to the phone", style = MaterialTheme.typography.headlineSmall) }
+        }
+    }
+
+    if (pairingOpen) PairingDialog(app) { app.pairingOpen.value = false }
+    if (devicesOpen) DevicesDialog(app, peers) { devicesOpen = false }
+}
+
+@Composable
+private fun PairingDialog(app: DesktopApp, onDismiss: () -> Unit) {
+    val link = remember { app.pairingLink(app.pairing.start()) }
+    val qr = remember(link) { qrBitmap(link.toUri()) }
+    var pairedWith by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) { app.pairing.paired.collect { pairedWith = it } }
+    val close = { app.pairing.cancel(); onDismiss() }
+    AlertDialog(
+        onDismissRequest = close,
+        title = { Text(if (pairedWith == null) "Pair a phone" else "Paired") },
+        text = {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                when {
+                    pairedWith != null -> Text("$pairedWith can now send and receive.")
+                    link.hosts.isEmpty() -> Text("No local network address found. Connect to your Wi-Fi/LAN first.")
+                    else -> {
+                        Text("In LanDrop on the phone, tap \"Scan QR\". The code works once, for 5 minutes.")
+                        Image(qr, "Pairing QR code", Modifier.size(280.dp))
+                        SelectionContainer {
+                            Text(link.toUri(), style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = close) { Text(if (pairedWith == null) "Cancel" else "Done") } },
+    )
+}
+
+@Composable
+private fun DevicesDialog(app: DesktopApp, peers: List<dev.emili.landrop.core.db.PeerEntity>, onDismiss: () -> Unit) {
+    var autostart by remember { mutableStateOf(Autostart.enabled) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Devices and settings") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (peers.isEmpty()) Text("No paired phones.")
+                peers.forEach { peer ->
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(peer.name)
+                            Text(
+                                peer.lastSeen?.let { "Last seen ${dev.emili.landrop.ui.formatTime(it)}" } ?: "Never connected",
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                        TextButton(onClick = { app.unpair(peer) }) { Text("Unpair") }
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Start at login (in the tray)")
+                        if (Autostart.launcher == null) Text("Only available in the installed app", style = MaterialTheme.typography.labelSmall)
+                    }
+                    Switch(
+                        checked = autostart,
+                        enabled = Autostart.launcher != null || autostart,
+                        onCheckedChange = { Autostart.set(it); autostart = Autostart.enabled },
+                    )
+                }
+                Text("Received files: ${app.inbox}", style = MaterialTheme.typography.labelSmall)
+                Text("Port ${app.port} · certificate SHA-256", style = MaterialTheme.typography.labelSmall)
+                SelectionContainer {
+                    Text(app.identity.fingerprint.chunked(4).joinToString(" "), style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+    )
+}
+
+private fun qrBitmap(text: String, size: Int = 560): ImageBitmap {
+    val matrix = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, size, size, mapOf(EncodeHintType.MARGIN to 2))
+    val image = BufferedImage(size, size, BufferedImage.TYPE_INT_RGB)
+    for (x in 0 until size) for (y in 0 until size) image.setRGB(x, y, if (matrix[x, y]) 0x000000 else 0xFFFFFF)
+    return image.toComposeImageBitmap()
 }

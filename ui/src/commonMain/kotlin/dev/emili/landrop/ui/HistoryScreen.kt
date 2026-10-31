@@ -1,0 +1,222 @@
+package dev.emili.landrop.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Notes
+import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import dev.emili.landrop.core.Kind
+import dev.emili.landrop.core.db.Direction
+import dev.emili.landrop.core.db.ItemEntity
+import dev.emili.landrop.core.formatSize
+
+/** What the user can do with history items; each platform implements copy/open its own way. */
+interface HistoryActions {
+    fun send(text: String)
+    fun sendClipboard()
+    /** Null hides the attach button (desktop also accepts drag and drop). */
+    val attach: (() -> Unit)?
+    /** Text: copy. Link: open in browser. File: open with the default app. */
+    fun open(item: ItemEntity)
+    fun copy(item: ItemEntity)
+    fun delete(item: ItemEntity)
+    fun clearAll()
+}
+
+@Composable
+fun HistoryScreen(
+    items: List<ItemEntity>,
+    actions: HistoryActions,
+    targetName: String,
+    modifier: Modifier = Modifier,
+    banner: String? = null,
+    topActions: @Composable RowScope.() -> Unit = {},
+) {
+    var confirmClear by remember { mutableStateOf(false) }
+    Scaffold(
+        modifier = modifier,
+        topBar = {
+            TopAppBar(
+                title = { Text("LanDrop") },
+                actions = {
+                    topActions()
+                    if (items.isNotEmpty()) {
+                        IconButton(onClick = { confirmClear = true }) { Icon(Icons.Default.DeleteSweep, "Clear history") }
+                    }
+                },
+            )
+        },
+        bottomBar = { Composer(actions, targetName) },
+    ) { padding ->
+        Column(Modifier.padding(padding).fillMaxSize()) {
+            if (banner != null) {
+                Surface(color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth()) {
+                    Text(banner, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            if (items.isEmpty()) {
+                Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                        "Nothing here yet. Send text or files to $targetName, or receive them from it.",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                LazyColumn(
+                    contentPadding = PaddingValues(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    items(items, key = { it.id }) { ItemRow(it, actions) }
+                }
+            }
+        }
+    }
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Clear history?") },
+            text = { Text("Removes every entry from this device's history. Received files stay where they were saved.") },
+            confirmButton = { TextButton(onClick = { confirmClear = false; actions.clearAll() }) { Text("Clear") } },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun Composer(actions: HistoryActions, targetName: String) {
+    var text by rememberSaveable { mutableStateOf("") }
+    Surface(tonalElevation = 3.dp) {
+        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            actions.attach?.let { attach -> IconButton(onClick = attach) { Icon(Icons.Default.AttachFile, "Send files") } }
+            IconButton(onClick = actions::sendClipboard) { Icon(Icons.Default.ContentPaste, "Send clipboard") }
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                placeholder = { Text("Send to $targetName") },
+                maxLines = 5,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(
+                onClick = { actions.send(text); text = "" },
+                enabled = text.isNotBlank(),
+            ) { Icon(Icons.AutoMirrored.Filled.Send, "Send") }
+        }
+    }
+}
+
+@Composable
+private fun ItemRow(item: ItemEntity, actions: HistoryActions) {
+    var menu by remember { mutableStateOf(false) }
+    ElevatedCard(Modifier.fillMaxWidth().clickable { actions.open(item) }) {
+        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.Top) {
+            Icon(item.icon(), null, Modifier.padding(top = 2.dp).size(22.dp), tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.size(12.dp))
+            Column(Modifier.weight(1f)) {
+                when (item.kind) {
+                    Kind.FILE -> {
+                        Text(item.fileName ?: "file", fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        item.size?.let { Text(formatSize(it), style = MaterialTheme.typography.bodySmall) }
+                    }
+                    Kind.LINK -> Text(
+                        item.text.orEmpty(), color = MaterialTheme.colorScheme.primary,
+                        maxLines = 3, overflow = TextOverflow.Ellipsis,
+                    )
+                    Kind.TEXT -> Text(item.text.orEmpty(), maxLines = 8, overflow = TextOverflow.Ellipsis)
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    item.meta(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                item.error?.takeIf { !item.delivered }?.let {
+                    Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                }
+            }
+            if (item.kind != Kind.FILE) {
+                IconButton(onClick = { actions.copy(item) }) { Icon(Icons.Default.ContentCopy, "Copy") }
+            }
+            Box {
+                IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "More") }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    if (item.kind != Kind.TEXT && (item.kind == Kind.LINK || item.localPath != null)) {
+                        DropdownMenuItem(
+                            text = { Text("Open") },
+                            leadingIcon = { Icon(Icons.Default.OpenInNew, null) },
+                            onClick = { menu = false; actions.open(item) },
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text("Delete") },
+                        leadingIcon = { Icon(Icons.Default.Delete, null) },
+                        onClick = { menu = false; actions.delete(item) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun ItemEntity.icon(): ImageVector = when (kind) {
+    Kind.TEXT -> Icons.Default.Notes
+    Kind.LINK -> Icons.Default.Link
+    Kind.FILE -> if (mime?.startsWith("image/") == true) Icons.Default.Image else Icons.Default.InsertDriveFile
+}
+
+private fun ItemEntity.meta(): String = buildString {
+    if (direction == Direction.IN) append("From $peer · ${formatTime(createdAt)}")
+    else {
+        append("To $peer · ${formatTime(createdAt)} · ")
+        append(if (delivered) "delivered" else "waiting")
+    }
+}

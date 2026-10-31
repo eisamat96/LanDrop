@@ -44,6 +44,8 @@ fun pinnedOkHttpClient(pin: String): OkHttpClient {
         .sslSocketFactory(ssl.socketFactory, trustManager)
         .hostnameVerifier { _, _ -> true }
         .connectTimeout(3, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
         .build()
 }
 

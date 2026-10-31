@@ -1,0 +1,154 @@
+package dev.emili.landrop
+
+import co.touchlab.kermit.Logger
+import dev.emili.landrop.core.Kind
+import dev.emili.landrop.core.PairingLink
+import dev.emili.landrop.core.classifyText
+import dev.emili.landrop.core.db.Direction
+import dev.emili.landrop.core.db.ItemEntity
+import dev.emili.landrop.core.db.LanDropDatabase
+import dev.emili.landrop.core.db.PeerEntity
+import dev.emili.landrop.core.db.createDatabase
+import dev.emili.landrop.core.formatSize
+import dev.emili.landrop.core.linkUrl
+import dev.emili.landrop.dbus.SessionBus
+import dev.emili.landrop.ui.HistoryActions
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import java.io.File
+import java.net.InetAddress
+import java.net.URLConnection
+import java.util.UUID
+
+/** Desktop state and actions. UI and tray both call into this; all I/O runs on [scope] (IO). */
+class DesktopApp(
+    val dataDir: File,
+    val inbox: File,
+    val port: Int,
+    val bus: SessionBus?,
+) : HistoryActions {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val identity = Identity.loadOrCreate(dataDir)
+    val db: LanDropDatabase = createDatabase(File(dataDir, "landrop.db"))
+    val pairing = PairingManager()
+    val name: String = runCatching { InetAddress.getLocalHost().hostName }.getOrDefault("Desktop").substringBefore('.')
+
+    val windowVisible = MutableStateFlow(true)
+    val pairingOpen = MutableStateFlow(false)
+    val message = MutableStateFlow<String?>(null)
+    val quitRequested = MutableStateFlow(false)
+
+    private lateinit var server: LanDropServer
+    private val mdns = MdnsAdvertiser(name, port, identity.fingerprint)
+
+    fun start() {
+        server = startServer(identity, port, ServerContext(name, db, pairing, inbox, onReceived = ::onReceived))
+        mdns.start()
+        Logger.i { "Listening on https://0.0.0.0:$port, fingerprint ${identity.fingerprint}" }
+    }
+
+    fun stop() {
+        mdns.stop()
+        runCatching { server.stop(300, 1000) }
+        bus?.close()
+        db.close()
+    }
+
+    fun show() { windowVisible.value = true }
+
+    fun pairingLink(code: String) = PairingLink(lanAddresses().map { it.hostAddress }, port, identity.fingerprint, code, name)
+
+    private suspend fun targetName(): String = db.peers().all().lastOrNull()?.name ?: "phone"
+
+    private fun onReceived(item: ItemEntity) {
+        val body = when (item.kind) {
+            Kind.FILE -> "${item.fileName} (${formatSize(item.size ?: 0)}) saved to ${inbox.name}"
+            else -> item.text.orEmpty().take(200)
+        }
+        bus?.notify("From ${item.peer}", body)
+    }
+
+    private fun flash(text: String) {
+        message.value = text
+        scope.launch { delay(4000); if (message.value == text) message.value = null }
+    }
+
+    override fun send(text: String) {
+        val t = text.trim().ifEmpty { return }
+        scope.launch {
+            db.items().insert(ItemEntity(UUID.randomUUID().toString(), System.currentTimeMillis(), Direction.OUT, classifyText(t), targetName(), text = t))
+        }
+    }
+
+    fun sendFiles(files: List<File>) {
+        val regular = files.filter { it.isFile }
+        if (regular.size < files.size) flash("Folders can't be sent; zip them first")
+        scope.launch {
+            val target = targetName()
+            regular.forEach { f ->
+                db.items().insert(
+                    ItemEntity(
+                        UUID.randomUUID().toString(), System.currentTimeMillis(), Direction.OUT, Kind.FILE, target,
+                        fileName = f.name, mime = URLConnection.guessContentTypeFromName(f.name) ?: "application/octet-stream",
+                        size = f.length(), localPath = f.absolutePath,
+                    ),
+                )
+            }
+        }
+    }
+
+    override fun sendClipboard() {
+        scope.launch {
+            val files = Clipboard.readFiles()
+            if (files.isNotEmpty()) return@launch sendFiles(files)
+            val text = Clipboard.readText()
+            if (text.isNullOrBlank()) flash("Clipboard is empty") else { send(text); flash("Clipboard queued for ${targetName()}") }
+        }
+    }
+
+    override val attach: (() -> Unit) = {
+        scope.launch {
+            val chosen = pickFiles()
+            if (chosen.isNotEmpty()) sendFiles(chosen)
+        }
+    }
+
+    override fun open(item: ItemEntity) {
+        when (item.kind) {
+            Kind.TEXT -> copy(item)
+            Kind.LINK -> xdgOpen(linkUrl(item.text.orEmpty()))
+            Kind.FILE -> item.localPath?.let(::xdgOpen)
+        }
+    }
+
+    override fun copy(item: ItemEntity) {
+        val text = item.text ?: item.localPath ?: return
+        scope.launch { Clipboard.write(text); flash("Copied") }
+    }
+
+    override fun delete(item: ItemEntity) { scope.launch { db.items().delete(item.id) } }
+
+    override fun clearAll() { scope.launch { db.items().deleteAll() } }
+
+    fun unpair(peer: PeerEntity) { scope.launch { db.peers().delete(peer) } }
+}
+
+/** GTK-native file chooser via the desktop portal would need more D-Bus; zenity/AWT is enough here. */
+private fun pickFiles(): List<File> {
+    val zenity = runCatching {
+        val p = ProcessBuilder("zenity", "--file-selection", "--multiple", "--separator=\n", "--title=Send to phone")
+            .redirectError(ProcessBuilder.Redirect.DISCARD).start()
+        val out = p.inputStream.readBytes().decodeToString()
+        if (p.waitFor() == 0) out.lines().filter { it.isNotBlank() }.map(::File) else emptyList()
+    }.getOrNull()
+    if (zenity != null) return zenity
+    val dialog = java.awt.FileDialog(null as java.awt.Frame?, "Send to phone", java.awt.FileDialog.LOAD).apply {
+        isMultipleMode = true
+        isVisible = true
+    }
+    return dialog.files.toList()
+}

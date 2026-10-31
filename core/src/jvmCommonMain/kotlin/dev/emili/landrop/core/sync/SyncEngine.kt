@@ -1,0 +1,203 @@
+package dev.emili.landrop.core.sync
+
+import co.touchlab.kermit.Logger
+import dev.emili.landrop.core.Kind
+import dev.emili.landrop.core.PairRequest
+import dev.emili.landrop.core.PairingLink
+import dev.emili.landrop.core.db.ItemEntity
+import dev.emili.landrop.core.db.LanDropDatabase
+import dev.emili.landrop.core.db.PeerEntity
+import dev.emili.landrop.core.db.toIncoming
+import dev.emili.landrop.core.net.LanDropApi
+import dev.emili.landrop.core.net.pinnedHttpClient
+import io.ktor.client.HttpClient
+import io.ktor.client.plugins.ClientRequestException
+import io.ktor.http.HttpStatusCode
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.InputStream
+import java.io.OutputStream
+
+/** Where the phone keeps file bodies. Android: cache dir for outgoing, MediaStore for incoming. */
+interface FileStore {
+    fun openOutgoing(localPath: String): InputStream
+    fun deleteOutgoing(localPath: String)
+    fun createIncoming(fileName: String, mime: String?): IncomingFile
+}
+
+interface IncomingFile {
+    val output: OutputStream
+    /** Makes the file visible and returns its location (stored as the item's localPath). */
+    fun commit(): String
+    fun abort()
+}
+
+sealed interface SyncResult {
+    data object NotPaired : SyncResult
+    data object Unreachable : SyncResult
+    data object Unauthorized : SyncResult
+    data class Done(val desktop: String, val sent: Int, val received: List<ItemEntity>, val failed: Int) : SyncResult
+}
+
+private const val DESKTOP_ID = "desktop"
+private val log = Logger.withTag("Sync")
+
+/**
+ * The phone's whole sync, used by every trigger (app open, share, tile, periodic worker):
+ * find the desktop → push pending OUT items → pull its outbox → ack. Safe to call concurrently
+ * (serialized) and to retry at any point, because every item id is idempotent on both ends.
+ */
+class SyncEngine(
+    private val db: LanDropDatabase,
+    private val files: FileStore,
+    /** Extra addresses to try (mDNS on Android), given the paired desktop. */
+    private val discover: suspend (PeerEntity) -> List<String> = { emptyList() },
+    private val clientFactory: (fingerprint: String) -> HttpClient = ::pinnedHttpClient,
+    private val now: () -> Long = System::currentTimeMillis,
+) {
+    private val mutex = Mutex()
+
+    suspend fun desktop(): PeerEntity? = db.peers().all().firstOrNull { it.id == DESKTOP_ID }
+
+    /** Pairs with the desktop in [link], replacing any previous pairing. Returns the desktop name. */
+    suspend fun pair(link: PairingLink, deviceName: String): String = withContext(Dispatchers.IO) {
+        clientFactory(link.fingerprint).use { client ->
+            val api = LanDropApi(client, token = null)
+            var last: Exception? = null
+            for (host in link.hosts) {
+                val base = "https://${hostPort(host, link.port)}"
+                try {
+                    val response = api.pair(base, PairRequest(link.code, deviceName))
+                    db.peers().upsert(
+                        PeerEntity(
+                            id = DESKTOP_ID, name = response.desktopName, fingerprint = link.fingerprint,
+                            token = response.token, hosts = link.hosts.joinToString(","), port = link.port,
+                            lastHost = host, lastSeen = now(), pairedAt = now(),
+                        ),
+                    )
+                    return@withContext response.desktopName
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: ClientRequestException) {
+                    throw PairingException(if (e.response.status == HttpStatusCode.Forbidden) "Pairing code expired, show a new QR" else "Pairing failed: ${e.response.status}")
+                } catch (e: Exception) {
+                    last = e
+                }
+            }
+            throw PairingException("Desktop not reachable on this network", last)
+        }
+    }
+
+    suspend fun unpair() {
+        desktop()?.let { db.peers().delete(it) }
+    }
+
+    suspend fun syncNow(): SyncResult = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val peer = desktop() ?: return@withContext SyncResult.NotPaired
+            clientFactory(peer.fingerprint).use { client ->
+                val api = LanDropApi(client, peer.token)
+                try {
+                    val base = findDesktop(api, peer) ?: return@withContext SyncResult.Unreachable
+                    val (sent, failed) = push(api, base, peer)
+                    val received = pull(api, base, peer)
+                    SyncResult.Done(peer.name, sent, received, failed)
+                } catch (e: ClientRequestException) {
+                    if (e.response.status == HttpStatusCode.Unauthorized) SyncResult.Unauthorized else throw e
+                }
+            }
+        }
+    }
+
+    private suspend fun findDesktop(api: LanDropApi, peer: PeerEntity): String? {
+        val discovered = runCatching { discover(peer) }.getOrDefault(emptyList())
+        val candidates = (listOfNotNull(peer.lastHost) + discovered + peer.hosts.split(','))
+            .map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        for (host in candidates) {
+            val base = "https://${hostPort(host, peer.port)}"
+            try {
+                api.ping(base)
+                db.peers().seen(peer.id, host, now())
+                return base
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ClientRequestException) {
+                if (e.response.status == HttpStatusCode.Unauthorized) throw e
+            } catch (e: Exception) {
+                log.d { "Desktop not at $host: ${e::class.simpleName}" }
+            }
+        }
+        return null
+    }
+
+    private suspend fun push(api: LanDropApi, base: String, peer: PeerEntity): Pair<Int, Int> {
+        var sent = 0
+        var failed = 0
+        for (item in db.items().pendingOut()) {
+            try {
+                if (item.kind == Kind.FILE) {
+                    val path = item.localPath ?: error("File is gone")
+                    api.uploadFile(base, item.toDto()) { files.openOutgoing(path) }
+                    db.items().update(item.copy(delivered = true, deliveredAt = now(), error = null, localPath = null))
+                    runCatching { files.deleteOutgoing(path) }
+                } else {
+                    api.sendItem(base, item.toDto())
+                    db.items().markDelivered(listOf(item.id), now())
+                }
+                sent++
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ClientRequestException) {
+                if (e.response.status == HttpStatusCode.Unauthorized) throw e
+                failed++
+                db.items().setError(item.id, "Desktop refused it (${e.response.status.value})")
+            } catch (e: Exception) {
+                failed++
+                db.items().setError(item.id, e.message ?: e::class.simpleName)
+                log.w(e) { "Upload of ${item.id} failed" }
+            }
+        }
+        return sent to failed
+    }
+
+    private suspend fun pull(api: LanDropApi, base: String, peer: PeerEntity): List<ItemEntity> {
+        val received = mutableListOf<ItemEntity>()
+        val acked = mutableListOf<String>()
+        for (dto in api.outbox(base)) {
+            if (db.items().get(dto.id) != null) { // got it before, the ack was lost
+                acked += dto.id
+                continue
+            }
+            try {
+                val location = if (dto.kind == Kind.FILE) {
+                    val incoming = files.createIncoming(dto.fileName ?: "file", dto.mime)
+                    try {
+                        incoming.output.use { api.download(base, dto.id, it) }
+                        incoming.commit()
+                    } catch (e: Throwable) {
+                        runCatching { incoming.abort() }
+                        throw e
+                    }
+                } else null
+                val item = dto.toIncoming(peer.name, location, now())
+                db.items().insert(item)
+                received += item
+                acked += dto.id
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log.w(e) { "Download of ${dto.id} failed" } // not acked: retried next sync
+            }
+        }
+        api.ack(base, acked)
+        return received
+    }
+}
+
+class PairingException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+/** IPv6 literals need brackets in URLs. */
+internal fun hostPort(host: String, port: Int) = if (':' in host) "[$host]:$port" else "$host:$port"

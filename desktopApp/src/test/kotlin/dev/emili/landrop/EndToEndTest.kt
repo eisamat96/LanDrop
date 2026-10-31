@@ -1,0 +1,199 @@
+package dev.emili.landrop
+
+import dev.emili.landrop.core.Kind
+import dev.emili.landrop.core.PingResponse
+import dev.emili.landrop.core.db.Direction
+import dev.emili.landrop.core.db.ItemEntity
+import dev.emili.landrop.core.db.createInMemoryDatabase
+import dev.emili.landrop.core.net.pinnedHttpClient
+import dev.emili.landrop.core.sync.FileStore
+import dev.emili.landrop.core.sync.IncomingFile
+import dev.emili.landrop.core.sync.PairingException
+import dev.emili.landrop.core.sync.SyncEngine
+import dev.emili.landrop.core.sync.SyncResult
+import io.ktor.client.call.body
+import io.ktor.client.plugins.ClientRequestException
+import io.ktor.client.request.get
+import io.ktor.http.HttpStatusCode
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import java.io.File
+import java.net.ServerSocket
+import java.nio.file.Files
+import java.util.UUID
+import kotlin.random.Random
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFails
+import kotlin.test.assertIs
+import kotlin.test.assertTrue
+
+/** Real Netty HTTPS server + the phone's SyncEngine over pinned TLS on loopback. */
+class EndToEndTest {
+    private val tmp = Files.createTempDirectory("landrop-e2e").toFile()
+    private val identity = Identity.loadOrCreate(File(tmp, "desktop"))
+    private val port = ServerSocket(0).use { it.localPort }
+    private val desktopDb = createInMemoryDatabase()
+    private val pairing = PairingManager()
+    private val inbox = File(tmp, "inbox")
+    private val received = mutableListOf<ItemEntity>()
+    private val server = startServer(identity, port, ServerContext("desk", desktopDb, pairing, inbox, onReceived = { received += it }))
+
+    private val phoneDb = createInMemoryDatabase()
+    private val phoneFiles = TempFileStore(File(tmp, "phone"))
+    private val phone = SyncEngine(phoneDb, phoneFiles)
+
+    private val desktopApp get() = TestDesktop(desktopDb)
+
+    @AfterTest fun stop() {
+        server.stop(0, 0)
+        tmp.deleteRecursively()
+    }
+
+    private fun link(code: String = pairing.start(), hosts: List<String> = listOf("127.0.0.1")) =
+        dev.emili.landrop.core.PairingLink(hosts, port, identity.fingerprint, code, "desk")
+
+    private fun paired() = runBlocking { phone.pair(link(), "Pixel") }
+
+    @Test fun identityIsStable() = assertEquals(identity.fingerprint, Identity.loadOrCreate(File(tmp, "desktop")).fingerprint)
+
+    @Test fun wrongPinIsRejected() = runBlocking {
+        pinnedHttpClient("00".repeat(32)).use { client ->
+            val e = assertFails { client.get("https://127.0.0.1:$port/ping") }
+            assertTrue(generateSequence(e) { it.cause }.any { "pin mismatch" in (it.message ?: "") }, "got $e")
+        }
+    }
+
+    @Test fun pingNeedsToken() = runBlocking {
+        pinnedHttpClient(identity.fingerprint).use { client ->
+            val e = assertFails { client.get("https://127.0.0.1:$port/ping") }
+            assertEquals(HttpStatusCode.Unauthorized, (e as ClientRequestException).response.status)
+        }
+    }
+
+    @Test fun pairingCodeIsSingleUse() = runBlocking {
+        val code = pairing.start()
+        assertEquals("desk", phone.pair(link(code), "Pixel"))
+        val e = assertFails { SyncEngine(createInMemoryDatabase(), phoneFiles).pair(link(code), "Thief") }
+        assertIs<PairingException>(e)
+        assertEquals(1, desktopDb.peers().all().size)
+        // The token is stored hashed on the desktop
+        assertTrue(desktopDb.peers().all().single().token != phone.desktop()!!.token)
+    }
+
+    @Test fun skipsUnreachableHostsWhenPairing() = runBlocking {
+        assertEquals("desk", phone.pair(link(hosts = listOf("192.0.2.1", "127.0.0.1")), "Pixel"))
+    }
+
+    @Test fun unpairedAndUnreachable() = runBlocking {
+        assertEquals(SyncResult.NotPaired, phone.syncNow())
+        paired()
+        server.stop(0, 0)
+        assertEquals(SyncResult.Unreachable, phone.syncNow())
+    }
+
+    @Test fun revokedTokenIsUnauthorized() = runBlocking {
+        paired()
+        desktopDb.peers().delete(desktopDb.peers().all().single())
+        assertEquals(SyncResult.Unauthorized, phone.syncNow())
+    }
+
+    @Test fun textBothWaysAndIdempotent() = runBlocking {
+        paired()
+        val id = UUID.randomUUID().toString()
+        phoneDb.items().insert(ItemEntity(id, 1, Direction.OUT, Kind.LINK, "desk", text = "https://example.com"))
+        desktopApp.queueText("hello phone")
+
+        val r = assertIs<SyncResult.Done>(phone.syncNow())
+        assertEquals(1, r.sent)
+        assertEquals(listOf("hello phone"), r.received.map { it.text })
+        assertEquals("https://example.com", desktopDb.items().get(id)!!.text)
+        assertEquals(1, received.size)
+        assertTrue(phoneDb.items().get(id)!!.delivered)
+        assertTrue(desktopDb.items().pendingOut().isEmpty(), "acked items leave the outbox")
+
+        // Re-sending the same id (lost response) doesn't duplicate on the desktop
+        phoneDb.items().update(phoneDb.items().get(id)!!.copy(delivered = false))
+        assertIs<SyncResult.Done>(phone.syncNow())
+        assertEquals(1, received.size)
+        assertEquals(2, desktopDb.items().observeAllOnce().size)
+    }
+
+    @Test fun filesBothWaysStream() = runBlocking {
+        paired()
+        val big = Random(1).nextBytes(5 * 1024 * 1024 + 123)
+        val phoneOut = File(tmp, "phone-out.bin").apply { writeBytes(big) }
+        val id = UUID.randomUUID().toString()
+        phoneDb.items().insert(
+            ItemEntity(id, 1, Direction.OUT, Kind.FILE, "desk", fileName = "../evil name.bin", mime = "application/octet-stream", size = big.size.toLong(), localPath = phoneOut.absolutePath),
+        )
+        val deskFile = File(tmp, "photo.jpg").apply { writeBytes(Random(2).nextBytes(300_000)) }
+        desktopApp.queueFile(deskFile)
+
+        val r = assertIs<SyncResult.Done>(phone.syncNow())
+        assertEquals(1, r.sent)
+        val stored = File(desktopDb.items().get(id)!!.localPath!!)
+        assertEquals(inbox, stored.parentFile)
+        assertEquals("evil name.bin", stored.name)
+        assertContentEquals(big, stored.readBytes())
+        assertTrue(!phoneOut.exists(), "outgoing cache copy is removed after upload")
+        assertTrue(inbox.listFiles()!!.none { it.name.endsWith(".part") })
+
+        val got = r.received.single()
+        assertContentEquals(deskFile.readBytes(), File(got.localPath!!).readBytes())
+        assertTrue(desktopDb.items().pendingOut().isEmpty())
+    }
+
+    @Test fun missingDesktopFileIsSkipped() = runBlocking {
+        paired()
+        val f = File(tmp, "gone.txt").apply { writeText("x") }
+        desktopApp.queueFile(f)
+        f.delete()
+        val r = assertIs<SyncResult.Done>(phone.syncNow())
+        assertTrue(r.received.isEmpty())
+        assertEquals("File no longer exists", desktopDb.items().pendingOut().single().error)
+    }
+
+    @Test fun duplicateNamesGetSuffixes() {
+        inbox.mkdirs()
+        File(inbox, "a.txt").writeText("1")
+        assertEquals("a (1).txt", freeName(inbox, "a.txt").name)
+    }
+
+    @Test fun pingReportsName() = runBlocking {
+        paired()
+        val token = phone.desktop()!!.token
+        pinnedHttpClient(identity.fingerprint).use {
+            val ping: PingResponse = it.get("https://127.0.0.1:$port/ping") { headers.append("Authorization", "Bearer $token") }.body()
+            assertEquals("desk", ping.name)
+        }
+    }
+}
+
+private suspend fun dev.emili.landrop.core.db.ItemDao.observeAllOnce() = observeAll().first()
+
+private class TestDesktop(private val db: dev.emili.landrop.core.db.LanDropDatabase) {
+    suspend fun queueText(text: String) =
+        db.items().insert(ItemEntity(UUID.randomUUID().toString(), 2, Direction.OUT, Kind.TEXT, "Pixel", text = text))
+
+    suspend fun queueFile(f: File) = db.items().insert(
+        ItemEntity(UUID.randomUUID().toString(), 3, Direction.OUT, Kind.FILE, "Pixel", fileName = f.name, mime = "image/jpeg", size = f.length(), localPath = f.absolutePath),
+    )
+}
+
+private class TempFileStore(private val dir: File) : FileStore {
+    init { dir.mkdirs() }
+    override fun openOutgoing(localPath: String) = File(localPath).inputStream()
+    override fun deleteOutgoing(localPath: String) { File(localPath).delete() }
+    override fun createIncoming(fileName: String, mime: String?): IncomingFile {
+        val part = File(dir, "${UUID.randomUUID()}.part")
+        val out = part.outputStream()
+        return object : IncomingFile {
+            override val output = out
+            override fun commit(): String = File(dir, fileName).also { part.renameTo(it) }.absolutePath
+            override fun abort() { part.delete() }
+        }
+    }
+}

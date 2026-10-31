@@ -7,7 +7,35 @@ object Protocol {
     const val VERSION = 1
     const val DEFAULT_PORT = 47820
     const val SERVICE_TYPE = "_landrop._tcp"
+    const val TXT_FINGERPRINT = "fp"
 }
 
 @Serializable
+enum class Kind { TEXT, LINK, FILE }
+
+@Serializable
 data class PingResponse(val name: String, val version: Int = Protocol.VERSION)
+
+@Serializable
+data class PairRequest(val code: String, val deviceName: String)
+
+@Serializable
+data class PairResponse(val token: String, val desktopName: String)
+
+/** An item on the wire. For files the body travels separately (`GET`/`PUT /files/{id}`). */
+@Serializable
+data class ItemDto(
+    val id: String,
+    val createdAt: Long,
+    val kind: Kind,
+    val text: String? = null,
+    val fileName: String? = null,
+    val mime: String? = null,
+    val size: Long? = null,
+)
+
+@Serializable
+data class OutboxResponse(val items: List<ItemDto>)
+
+@Serializable
+data class AckRequest(val ids: List<String>)

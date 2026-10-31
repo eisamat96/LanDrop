@@ -13,6 +13,10 @@ kotlin {
         minSdk = libs.versions.android.minSdk.get().toInt()
     }
 
+    compilerOptions {
+        optIn.addAll("androidx.compose.material3.ExperimentalMaterial3Api", "kotlin.time.ExperimentalTime")
+    }
+
     sourceSets {
         commonMain.dependencies {
             api(project(":core"))
@@ -22,6 +26,7 @@ kotlin {
             api(libs.compose.material3)
             api(libs.compose.material.icons)
             implementation(libs.coroutines.core)
+            implementation(libs.datetime)
         }
     }
 }
