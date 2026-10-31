@@ -112,25 +112,31 @@ class SyncEngine(
         }
     }
 
+    /** Last known address first (cheap), then mDNS (handles DHCP changes), then the QR addresses. */
     private suspend fun findDesktop(api: LanDropApi, peer: PeerEntity): String? {
+        peer.lastHost?.let { host -> tryHost(api, peer, host)?.let { return it } }
         val discovered = runCatching { discover(peer) }.getOrDefault(emptyList())
-        val candidates = (listOfNotNull(peer.lastHost) + discovered + peer.hosts.split(','))
-            .map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        for (host in candidates) {
-            val base = "https://${hostPort(host, peer.port)}"
-            try {
-                api.ping(base)
-                db.peers().seen(peer.id, host, now())
-                return base
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: ClientRequestException) {
-                if (e.response.status == HttpStatusCode.Unauthorized) throw e
-            } catch (e: Exception) {
-                log.d { "Desktop not at $host: ${e::class.simpleName}" }
-            }
-        }
+        val rest = (discovered + peer.hosts.split(',')).map { it.trim() }
+            .filter { it.isNotEmpty() && it != peer.lastHost }.distinct()
+        for (host in rest) tryHost(api, peer, host)?.let { return it }
         return null
+    }
+
+    private suspend fun tryHost(api: LanDropApi, peer: PeerEntity, host: String): String? {
+        val base = "https://${hostPort(host, peer.port)}"
+        return try {
+            api.ping(base)
+            db.peers().seen(peer.id, host, now())
+            base
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ClientRequestException) {
+            if (e.response.status == HttpStatusCode.Unauthorized) throw e
+            null
+        } catch (e: Exception) {
+            log.d { "Desktop not at $host: ${e::class.simpleName}" }
+            null
+        }
     }
 
     private suspend fun push(api: LanDropApi, base: String, peer: PeerEntity): Pair<Int, Int> {

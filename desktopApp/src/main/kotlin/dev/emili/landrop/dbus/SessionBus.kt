@@ -4,6 +4,7 @@ import co.touchlab.kermit.Logger
 import org.freedesktop.dbus.DBusPath
 import org.freedesktop.dbus.connections.impl.DBusConnection
 import org.freedesktop.dbus.connections.impl.DBusConnectionBuilder
+import org.freedesktop.dbus.interfaces.DBus
 import org.freedesktop.dbus.types.UInt32
 import org.freedesktop.dbus.types.Variant
 
@@ -19,7 +20,8 @@ class SessionBus private constructor(private val conn: DBusConnection) : AutoClo
 
     companion object {
         const val BUS_NAME = "dev.emili.LanDrop"
-        private const val CONTROL_PATH = "/dev/emili/LanDrop"
+        private const val WATCHER = "org.kde.StatusNotifierWatcher"
+        const val CONTROL_PATH = "/dev/emili/LanDrop"
 
         /** Null when there's no session bus (then the app just runs without tray/notifications). */
         fun connect(): SessionBus? = runCatching { SessionBus(DBusConnectionBuilder.forSessionBus().build()) }
@@ -27,33 +29,46 @@ class SessionBus private constructor(private val conn: DBusConnection) : AutoClo
             .getOrNull()
     }
 
-    /** Claims the single-instance name. If another LanDrop owns it, asks that one to show itself and returns false. */
-    fun claimSingleInstance(onShow: () -> Unit): Boolean {
+    /**
+     * Claims the single-instance name and serves [control] on it. If another LanDrop owns the name,
+     * returns that instance's remote [LanDropControl] instead (the caller forwards its request and exits).
+     */
+    fun claimSingleInstance(control: LanDropControl): LanDropControl? {
         try {
             conn.requestBusName(BUS_NAME)
         } catch (e: Exception) {
-            runCatching { conn.getRemoteObject(BUS_NAME, CONTROL_PATH, LanDropControl::class.java).Show() }
-            return false
+            return conn.getRemoteObject(BUS_NAME, CONTROL_PATH, LanDropControl::class.java)
         }
-        conn.exportObject(CONTROL_PATH, object : LanDropControl {
-            override fun Show() = onShow()
-            override fun getObjectPath() = CONTROL_PATH
-        })
-        return true
+        conn.exportObject(CONTROL_PATH, control)
+        return null
     }
 
-    /** Registers the tray icon. Left click runs [onActivate]; the menu shows [actions] (null = separator). */
+    /**
+     * Exports the tray icon and registers it with the StatusNotifierWatcher (GNOME's AppIndicator
+     * extension). The watcher disappears while the screen is locked and may start after us at login,
+     * so we re-register every time it (re)appears. Left click runs [onActivate]; menu = [actions] (null = separator).
+     */
     fun showTray(onActivate: () -> Unit, actions: List<TrayAction?>): Boolean = try {
         val itemName = "org.kde.StatusNotifierItem-${ProcessHandle.current().pid()}-1"
         conn.requestBusName(itemName)
         conn.exportObject("/MenuBar", TrayMenu(actions))
         conn.exportObject("/StatusNotifierItem", TrayItem(onActivate))
-        conn.getRemoteObject("org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher", StatusNotifierWatcher::class.java)
-            .RegisterStatusNotifierItem(itemName)
+        conn.addSigHandler(DBus.NameOwnerChanged::class.java) { signal ->
+            if (signal.name == WATCHER && signal.newOwner.isNotEmpty()) register(itemName)
+        }
+        register(itemName)
         true
     } catch (e: Exception) {
-        log.w(e) { "Tray registration failed" }
+        log.w(e) { "Tray export failed" }
         false
+    }
+
+    private fun register(itemName: String) {
+        runCatching {
+            conn.getRemoteObject(WATCHER, "/StatusNotifierWatcher", StatusNotifierWatcher::class.java)
+                .RegisterStatusNotifierItem(itemName)
+            log.i { "Tray icon registered" }
+        }.onFailure { log.i { "No tray host yet (locked screen or extension not loaded); will register when it appears" } }
     }
 
     fun notify(summary: String, body: String) {
@@ -103,8 +118,8 @@ private class TrayMenu(private val actions: List<TrayAction?>) : DbusMenu {
         if (id == 0 && withChildren) actions.indices.map { Variant(node(it + 1, false), "(ia{sv}av)") } else emptyList(),
     )
 
-    override fun GetLayout(parentId: Int, recursionDepth: Int, propertyNames: List<String>) =
-        LayoutResult(UInt32(1), node(parentId, recursionDepth != 0))
+    override fun GetLayout(parentId: Int, recursionDepth: Int, propertyNames: List<String>): Pair2<UInt32, MenuLayout> =
+        Pair2(UInt32(1), node(parentId, recursionDepth != 0))
 
     override fun GetGroupProperties(ids: List<Int>, propertyNames: List<String>) =
         (ids.ifEmpty { (0..actions.size).toList() }).map { MenuItemProperties(it, props(it)) }
@@ -121,6 +136,6 @@ private class TrayMenu(private val actions: List<TrayAction?>) : DbusMenu {
     }
 
     override fun AboutToShow(id: Int) = false
-    override fun AboutToShowGroup(ids: List<Int>) = AboutToShowGroupResult(emptyList(), emptyList())
+    override fun AboutToShowGroup(ids: List<Int>): Pair2<List<Int>, List<Int>> = Pair2(emptyList(), emptyList())
     override fun getObjectPath() = "/MenuBar"
 }

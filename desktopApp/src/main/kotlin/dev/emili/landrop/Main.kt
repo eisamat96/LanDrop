@@ -50,6 +50,7 @@ import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import dev.emili.landrop.core.Protocol
 import dev.emili.landrop.core.db.Direction
+import dev.emili.landrop.dbus.LanDropControl
 import dev.emili.landrop.dbus.SessionBus
 import dev.emili.landrop.dbus.TrayAction
 import dev.emili.landrop.ui.HistoryScreen
@@ -75,18 +76,40 @@ fun inboxDir(): File {
     return File(xdg ?: (System.getProperty("user.home") + "/Downloads"), "LanDrop")
 }
 
+private const val USAGE = """Usage: landrop [--hidden]
+       landrop --send <text>          queue text for the phone
+       landrop --send-file <file>...  queue files for the phone
+       landrop --pair-link            print a one-time pairing link (for phones that can't scan)"""
+
 fun main(args: Array<String>) {
+    if ("--help" in args || "-h" in args) { println(USAGE); return }
     val bus = SessionBus.connect()
     lateinit var app: DesktopApp
-    if (bus != null && !bus.claimSingleInstance { app.show() }) {
-        Logger.i { "LanDrop is already running; asked it to show its window" }
+    val control = object : LanDropControl {
+        override fun Show() = app.show()
+        override fun SendText(text: String) = app.send(text)
+        override fun SendFiles(paths: List<String>) = app.sendFiles(paths.map(::File))
+        override fun PairingLink(): String = app.pairingLink(app.pairing.start()).toUri()
+        override fun getObjectPath() = SessionBus.CONTROL_PATH
+    }
+    val running = bus?.claimSingleInstance(control)
+    val target = running ?: control
+    val command = args.firstOrNull { it.startsWith("--") && it != "--hidden" }
+    if (running != null) {
+        if (!runCommand(target, command, args)) target.Show()
         bus.close()
         exitProcess(0)
     }
     val port = System.getenv("LANDROP_PORT")?.toIntOrNull() ?: Protocol.DEFAULT_PORT
     app = DesktopApp(dataDir(), inboxDir(), port, bus)
-    app.windowVisible.value = "--hidden" !in args
-    app.start()
+    app.windowVisible.value = "--hidden" !in args && command == null
+    try {
+        app.start()
+    } catch (e: java.net.BindException) {
+        System.err.println("LanDrop: port $port is in use (is LanDrop already running?)")
+        exitProcess(1)
+    }
+    runCommand(target, command, args)
 
     val trayShown = bus?.showTray(
         onActivate = app::show,
@@ -118,6 +141,19 @@ fun main(args: Array<String>) {
             LanDropTheme { DesktopScreen(app) }
         }
     }
+}
+
+/** Runs a CLI command against [control] (local or the running instance). False if there was none. */
+private fun runCommand(control: LanDropControl, command: String?, args: Array<String>): Boolean {
+    val rest = args.dropWhile { it != command }.drop(1)
+    when (command) {
+        null -> return false
+        "--send" -> control.SendText(rest.joinToString(" ").ifBlank { System.`in`.readBytes().decodeToString() })
+        "--send-file" -> control.SendFiles(rest.map { File(it).absolutePath })
+        "--pair-link" -> println(control.PairingLink())
+        else -> { System.err.println(USAGE); exitProcess(2) }
+    }
+    return true
 }
 
 @OptIn(ExperimentalComposeUiApi::class)

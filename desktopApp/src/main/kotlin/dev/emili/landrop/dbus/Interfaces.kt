@@ -48,13 +48,13 @@ interface DbusMenu : DBusInterface {
     @DBusBoundProperty(name = "TextDirection") fun getTextDirection(): String
     @DBusBoundProperty(name = "Status") fun getStatus(): String
 
-    fun GetLayout(parentId: Int, recursionDepth: Int, propertyNames: List<String>): LayoutResult
+    fun GetLayout(parentId: Int, recursionDepth: Int, propertyNames: List<String>): Pair2<UInt32, MenuLayout>
     fun GetGroupProperties(ids: List<Int>, propertyNames: List<String>): List<MenuItemProperties>
     fun GetProperty(id: Int, name: String): Variant<*>
     fun Event(id: Int, eventId: String, data: Variant<*>, timestamp: UInt32)
     fun EventGroup(events: List<MenuEvent>): List<Int>
     fun AboutToShow(id: Int): Boolean
-    fun AboutToShowGroup(ids: List<Int>): AboutToShowGroupResult
+    fun AboutToShowGroup(ids: List<Int>): Pair2<List<Int>, List<Int>>
 }
 
 @JvmSuppressWildcards
@@ -63,12 +63,6 @@ class MenuLayout(
     @field:Position(1) @JvmField val properties: Map<String, Variant<*>>,
     @field:Position(2) @JvmField val children: List<Variant<*>>,
 ) : Struct()
-
-@JvmSuppressWildcards
-class LayoutResult(
-    @field:Position(0) @JvmField val revision: UInt32,
-    @field:Position(1) @JvmField val layout: MenuLayout,
-) : Tuple()
 
 @JvmSuppressWildcards
 class MenuItemProperties(
@@ -83,10 +77,10 @@ class MenuEvent(
     @field:Position(3) @JvmField val timestamp: UInt32,
 ) : Struct()
 
-@JvmSuppressWildcards
-class AboutToShowGroupResult(
-    @field:Position(0) @JvmField val updatesNeeded: List<Int>,
-    @field:Position(1) @JvmField val idErrors: List<Int>,
+/** dbus-java reads multi-value return signatures from a generic Tuple's type arguments. */
+class Pair2<A, B>(
+    @field:Position(0) @JvmField val first: A,
+    @field:Position(1) @JvmField val second: B,
 ) : Tuple()
 
 @DBusInterfaceName("org.freedesktop.Notifications")
@@ -98,8 +92,13 @@ interface Notifications : DBusInterface {
     ): UInt32
 }
 
-/** Single-instance hook: launching LanDrop again calls Show() on the running one. */
+/** Single-instance hook and CLI: a second `landrop` process forwards its request to the running one. */
 @DBusInterfaceName("dev.emili.LanDrop")
+@JvmSuppressWildcards
 interface LanDropControl : DBusInterface {
     fun Show()
+    fun SendText(text: String)
+    fun SendFiles(paths: List<String>)
+    /** Starts a pairing window (5 min, single use) and returns the landrop://pair link. */
+    fun PairingLink(): String
 }

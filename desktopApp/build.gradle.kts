@@ -46,8 +46,10 @@ compose.desktop {
             packageVersion = "0.1.0"
             description = "Send text and files between phone and desktop over the local network"
             vendor = "Emili"
-            modules("java.instrument", "java.management", "jdk.unsupported", "java.naming", "java.sql", "jdk.crypto.ec")
+            // suggestRuntimeModules output (jdk.security.auth: D-Bus SASL), plus java.naming/java.sql loaded reflectively
+            modules("java.instrument", "java.management", "jdk.jfr", "jdk.security.auth", "jdk.unsupported", "java.naming", "java.sql")
             linux {
+                iconFile = layout.projectDirectory.file("icons/icon.png")
                 rpmLicenseType = "MIT"
                 appCategory = "Network"
                 shortcut = true

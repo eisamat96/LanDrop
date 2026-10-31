@@ -18,6 +18,17 @@ Project note: `~/Vault/projects/landrop/landrop.md`. Build conventions copied fr
 - Never regenerate or delete `identity.p12` in code paths other than first run: phones pin it.
 - Never log pairing codes or tokens.
 - `jvmCommonMain` is a custom source set shared by `desktopMain` and `androidMain` for JVM-only code.
-- Tray: AWT `Tray` only shows via GNOME AppIndicator's legacy XEmbed bridge (no left-click, ugly menu).
-  Phase 3 replaces it with a StatusNotifierItem over D-Bus.
+- Tray = our own StatusNotifierItem + dbusmenu over dbus-java (`desktopApp/.../dbus/`). AWT `Tray` is not
+  used (GNOME only shows it through a legacy XEmbed bridge). The watcher disappears on the lock screen
+  (GNOME disables extensions there); we re-register on `NameOwnerChanged`. dbus-java needs generic
+  `Tuple` types (`Pair2<A, B>`) for multi-value returns and `@JvmField` + `@Position` on struct fields.
+- jlinked runtime modules come from `./gradlew :desktopApp:suggestRuntimeModules`; dbus SASL needs
+  `jdk.security.auth`. Test the packaged app (`createReleaseDistributable`, then
+  `desktopApp/build/compose/binaries/main-release/app/landrop/bin/landrop`), not only `run`.
+- Stop a test instance with `pkill -x landrop` (packaged) or `pkill -f "dev.emili.landrop.[M]ainKt"` (gradle run).
+  Never `pkill -f` a pattern that also appears in your own shell command.
+- Drive a running desktop from scripts: `landrop --send`, `--send-file`, `--pair-link` (D-Bus).
+- Android: POST_NOTIFICATIONS checks must be guarded with SDK >= 33. Keep `mipmap-anydpi-v26`
+  (AAPT rejects the adaptive icon in plain `mipmap-anydpi` despite lint's ObsoleteSdkInt hint).
+- Emulator: ask first. gnome-shell crashed twice with an emulator window open (see vault pending.md).
 - Network calls from UI must be in `withContext(Dispatchers.IO)`.
