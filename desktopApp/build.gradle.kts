@@ -1,0 +1,54 @@
+import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+
+plugins {
+    alias(libs.plugins.kotlin.jvm)
+    alias(libs.plugins.kotlin.serialization)
+    alias(libs.plugins.compose.compiler)
+    alias(libs.plugins.compose.multiplatform)
+}
+
+dependencies {
+    implementation(project(":ui"))
+    implementation(compose.desktop.currentOs)
+    implementation(libs.coroutines.swing)
+    implementation(libs.kermit)
+    implementation(libs.ktor.server.core)
+    implementation(libs.ktor.server.netty)
+    implementation(libs.ktor.server.content.negotiation)
+    implementation(libs.ktor.serialization.json)
+    implementation(libs.ktor.tls.certificates)
+    implementation(libs.jmdns)
+    implementation(libs.zxing.core)
+
+    testImplementation(kotlin("test"))
+    testImplementation(libs.coroutines.test)
+}
+
+// jpackage isn't in every JDK (the Android Studio JBR lacks it), so packaging uses a provisioned Temurin
+val packagingJdk = javaToolchains.launcherFor {
+    languageVersion = JavaLanguageVersion.of(25)
+    vendor = JvmVendorSpec.ADOPTIUM
+}
+
+compose.desktop {
+    application {
+        mainClass = "dev.emili.landrop.MainKt"
+        jvmArgs += listOf("--enable-native-access=ALL-UNNAMED")
+        javaHome = packagingJdk.get().metadata.installationPath.asFile.absolutePath
+        buildTypes.release.proguard { isEnabled = false }
+
+        nativeDistributions {
+            targetFormats(TargetFormat.Rpm)
+            packageName = "landrop"
+            packageVersion = "0.1.0"
+            description = "Send text and files between phone and desktop over the local network"
+            vendor = "Emili"
+            modules("java.instrument", "java.management", "jdk.unsupported", "java.naming", "java.sql", "jdk.crypto.ec")
+            linux {
+                rpmLicenseType = "MIT"
+                appCategory = "Network"
+                shortcut = true
+            }
+        }
+    }
+}
