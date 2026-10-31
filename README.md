@@ -26,11 +26,9 @@ export JAVA_HOME=~/.local/share/JetBrains/Toolbox/apps/android-studio/jbr
 ./gradlew check                              # unit + end-to-end tests, Android lint
 ./gradlew :desktopApp:run                    # dev run (--args="--hidden" to start in the tray)
 ./gradlew :desktopApp:packageReleaseRpm      # → desktopApp/build/compose/binaries/main-release/rpm/
-./gradlew :androidApp:assembleRelease        # R8-minified, signed with ~/.android/landrop-release.jks
+./gradlew :androidApp:assembleRelease        # R8 minify + shrinkResources, signed with the debug key
 ```
 
-Release signing reads `LANDROP_STORE_FILE` / `LANDROP_STORE_PASSWORD` from `~/.gradle/gradle.properties`
-(falls back to the debug key). Keep the keystore: updates must be signed with the same key.
 
 ## Desktop CLI
 

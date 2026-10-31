@@ -19,25 +19,13 @@ android {
 
     buildFeatures { compose = true }
 
-    // Release keystore lives outside the repo; credentials in ~/.gradle/gradle.properties
-    val storeFile = providers.gradleProperty("LANDROP_STORE_FILE").orNull?.let(::file)
-    signingConfigs {
-        if (storeFile != null && storeFile.exists()) {
-            create("release") {
-                this.storeFile = storeFile
-                storePassword = providers.gradleProperty("LANDROP_STORE_PASSWORD").get()
-                keyAlias = "landrop"
-                keyPassword = providers.gradleProperty("LANDROP_STORE_PASSWORD").get()
-            }
-        }
-    }
-
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            // Personal sideload: release build (R8 + resource shrinking) signed with the debug key
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 
