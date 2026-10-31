@@ -32,3 +32,6 @@ Project note: `~/Vault/projects/landrop/landrop.md`. Build conventions copied fr
   (AAPT rejects the adaptive icon in plain `mipmap-anydpi` despite lint's ObsoleteSdkInt hint).
 - Emulator: ask first. gnome-shell crashed twice with an emulator window open (see vault pending.md).
 - Network calls from UI must be in `withContext(Dispatchers.IO)`.
+- R8: ML Kit/Firebase registrars are built by reflection; keep their constructors
+  (`androidApp/proguard-rules.pro`). Retrace phone crashes with
+  `~/Android/Sdk/cmdline-tools/*/bin/retrace androidApp/build/outputs/mapping/release/mapping.txt <log>`.
