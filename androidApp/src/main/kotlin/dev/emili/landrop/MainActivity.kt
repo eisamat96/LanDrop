@@ -15,7 +15,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -86,6 +85,12 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Root() {
         val app = landrop
+        val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+            if (result[Permissions.LOCAL_NETWORK] == true) Sync.now(app)
+        }
+        LaunchedEffect(Unit) {
+            Permissions.missing(this@MainActivity).takeIf { it.isNotEmpty() }?.let { permissions.launch(it.toTypedArray()) }
+        }
         val desktop by remember { app.db.peers().observeAll().map { peers -> peers.firstOrNull() } }.collectAsState(initial = Unit)
         when (val d = desktop) {
             Unit -> Box(Modifier.fillMaxSize())
@@ -101,12 +106,6 @@ class MainActivity : ComponentActivity() {
         val items by remember { app.db.items().observeAll() }.collectAsState(initial = emptyList())
         val status by app.status.collectAsState()
         var confirmUnpair by remember { mutableStateOf(false) }
-        val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
-        LaunchedEffect(Unit) {
-            if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }
         val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
             if (uris.isNotEmpty()) lifecycleScope.launch { Outgoing.uris(app, uris); Sync.now(app, manual = true) }
         }
@@ -165,7 +164,6 @@ class MainActivity : ComponentActivity() {
     private fun PairScreen() {
         val app = landrop
         val scope = rememberCoroutineScope()
-        var scanning by remember { mutableStateOf(false) }
         var pasted by remember { mutableStateOf("") }
         var busy by remember { mutableStateOf(false) }
         var error by remember { mutableStateOf<String?>(null) }
@@ -175,7 +173,11 @@ class MainActivity : ComponentActivity() {
             if (busy) return
             val link = PairingLink.parse(raw)
             if (link == null) { error = "That isn't a LanDrop pairing code"; return }
-            scanning = false
+            if (!Permissions.localNetworkGranted(this@MainActivity)) {
+                error = "LanDrop needs \"Local network\" access: allow it in App info → Permissions → Nearby devices"
+                startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.fromParts("package", packageName, null)))
+                return
+            }
             busy = true
             error = null
             scope.launch {
@@ -194,9 +196,6 @@ class MainActivity : ComponentActivity() {
         }
 
         LaunchedEffect(deepLink) { deepLink?.let { incomingLink.value = null; pair(it) } }
-        val camera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            if (granted) scanning = true else error = "Camera permission is needed to scan; paste the link instead"
-        }
 
         Surface(Modifier.fillMaxSize()) {
             Column(
@@ -206,21 +205,16 @@ class MainActivity : ComponentActivity() {
             ) {
                 Text("LanDrop", style = MaterialTheme.typography.headlineMedium)
                 Text("On the desktop, open LanDrop and click the QR icon (or \"Pair a phone…\" in the tray). Then scan it here. Both devices must be on the same network.")
-                if (scanning) {
-                    QrScanner(onResult = { runOnUiThread { pair(it) } }, modifier = Modifier.fillMaxWidth().aspectRatio(1f))
-                    OutlinedButton(onClick = { scanning = false }) { Text("Cancel") }
-                } else {
-                    Button(onClick = {
-                        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) scanning = true
-                        else camera.launch(Manifest.permission.CAMERA)
-                    }, enabled = !busy) { Text("Scan QR") }
-                    OutlinedTextField(
-                        value = pasted, onValueChange = { pasted = it },
-                        label = { Text("…or paste the landrop://pair link") },
-                        modifier = Modifier.fillMaxWidth(), singleLine = true,
-                    )
-                    OutlinedButton(onClick = { pair(pasted) }, enabled = pasted.isNotBlank() && !busy) { Text("Pair") }
-                }
+                Button(onClick = {
+                    error = null
+                    CodeScanner.scan(this@MainActivity, onResult = ::pair, onError = { error = it })
+                }, enabled = !busy) { Text("Scan QR") }
+                OutlinedTextField(
+                    value = pasted, onValueChange = { pasted = it },
+                    label = { Text("…or paste the landrop://pair link") },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true,
+                )
+                OutlinedButton(onClick = { pair(pasted) }, enabled = pasted.isNotBlank() && !busy) { Text("Pair") }
                 if (busy) CircularProgressIndicator()
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }

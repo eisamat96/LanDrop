@@ -46,6 +46,10 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
     override suspend fun doWork(): Result {
         val app = applicationContext.landrop
         val manual = inputData.getBoolean(Sync.KEY_MANUAL, false)
+        if (!Permissions.localNetworkGranted(applicationContext)) {
+            if (app.engine.desktop() != null) app.status.value = SyncStatus.Failed("Open LanDrop and allow \"Local network\" access")
+            return Result.success()
+        }
         app.status.value = SyncStatus.Syncing
         val result = runCatching { app.engine.syncNow() }
         val pending = app.db.items().pendingOut().size

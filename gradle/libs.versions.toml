@@ -17,9 +17,8 @@ jmdns = "3.6.5"
 zxing = "3.5.4"
 turbine = "1.2.1"
 dbus-java = "5.2.2"
-camerax = "1.6.2"
 work = "2.12.0"
-mlkit-barcode = "17.3.0"
+code-scanner = "16.1.0"
 agp = "9.4.1"
 android-compileSdk = "37"
 android-minSdk = "29"
@@ -57,11 +56,8 @@ zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
 turbine = { module = "app.cash.turbine:turbine", version.ref = "turbine" }
 dbus-java-core = { module = "com.github.hypfvieh:dbus-java-core", version.ref = "dbus-java" }
 dbus-java-transport = { module = "com.github.hypfvieh:dbus-java-transport-native-unixsocket", version.ref = "dbus-java" }
-camerax-camera2 = { module = "androidx.camera:camera-camera2", version.ref = "camerax" }
-camerax-lifecycle = { module = "androidx.camera:camera-lifecycle", version.ref = "camerax" }
-camerax-view = { module = "androidx.camera:camera-view", version.ref = "camerax" }
 work-runtime = { module = "androidx.work:work-runtime-ktx", version.ref = "work" }
-mlkit-barcode = { module = "com.google.mlkit:barcode-scanning", version.ref = "mlkit-barcode" }
+code-scanner = { module = "com.google.android.gms:play-services-code-scanner", version.ref = "code-scanner" }
 activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activity-compose" }
 
 [plugins]

@@ -32,6 +32,9 @@ Project note: `~/Vault/projects/landrop/landrop.md`. Build conventions copied fr
   (AAPT rejects the adaptive icon in plain `mipmap-anydpi` despite lint's ObsoleteSdkInt hint).
 - Emulator: ask first. gnome-shell crashed twice with an emulator window open (see vault pending.md).
 - Network calls from UI must be in `withContext(Dispatchers.IO)`.
-- R8: ML Kit/Firebase registrars are built by reflection; keep their constructors
+- Android 17 (API 37) local network protection: LAN connections need the runtime permission
+  `ACCESS_LOCAL_NETWORK` (Nearby devices group). Without it sockets fail even though `adb shell nc` works.
+  `Permissions.kt` requests it; the worker skips syncing without it.
+- QR scanning uses the Google code scanner (Play services, no CAMERA permission). R8: ML Kit/Firebase registrars are built by reflection; keep their constructors
   (`androidApp/proguard-rules.pro`). Retrace phone crashes with
   `~/Android/Sdk/cmdline-tools/*/bin/retrace androidApp/build/outputs/mapping/release/mapping.txt <log>`.

@@ -13,7 +13,7 @@ android {
         targetSdk = libs.versions.android.compileSdk.get().toInt()
         versionCode = 1
         versionName = "0.1.0"
-        // Real phone (arm64) + emulator (x86_64); the native ML Kit/SQLite libs are big per ABI
+        // Real phone (arm64) + emulator (x86_64); the native SQLite lib is per ABI
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
 
@@ -39,8 +39,5 @@ dependencies {
     implementation(libs.activity.compose)
     implementation(libs.lifecycle.runtime.compose)
     implementation(libs.work.runtime)
-    implementation(libs.camerax.camera2)
-    implementation(libs.camerax.lifecycle)
-    implementation(libs.camerax.view)
-    implementation(libs.mlkit.barcode)
+    implementation(libs.code.scanner)
 }

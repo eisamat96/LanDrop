@@ -87,7 +87,8 @@ class SyncEngine(
                     last = e
                 }
             }
-            throw PairingException("Desktop not reachable on this network", last)
+            val cause = generateSequence(last as Throwable?) { it.cause }.lastOrNull()
+            throw PairingException("Desktop not reachable on this network (${cause?.let { "${it::class.simpleName}: ${it.message}" } ?: "no address"})", last)
         }
     }
 
