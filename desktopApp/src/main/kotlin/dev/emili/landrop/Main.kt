@@ -21,6 +21,16 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.material.icons.filled.FileUpload
+import androidx.compose.material3.toShape
+import androidx.compose.material3.MaterialShapes
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
@@ -227,18 +237,39 @@ private fun DesktopScreen(app: DesktopApp) {
             actions = app,
             targetName = peers.lastOrNull()?.name ?: "phone",
             banner = banner,
+            busy = transfers.isNotEmpty(),
             transfers = transfers,
             topActions = {
-                IconButton(onClick = { app.pairingOpen.value = true }) { Icon(Icons.Default.QrCode2, "Pair a phone") }
-                IconButton(onClick = { app.devicesOpen.value = true }) { Icon(Icons.Default.PhoneAndroid, "Devices and settings") }
+                IconButton(onClick = { app.pairingOpen.value = true }, shapes = IconButtonDefaults.shapes()) { Icon(Icons.Default.QrCode2, "Pair a phone") }
+            },
+            menuItems = { close ->
+                DropdownMenuItem(
+                    text = { Text("Devices and settings") },
+                    leadingIcon = { Icon(Icons.Default.Settings, null) },
+                    onClick = { close(); app.devicesOpen.value = true },
+                )
             },
         )
         if (dragging) {
             Box(
-                Modifier.fillMaxSize().background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
-                    .border(3.dp, MaterialTheme.colorScheme.primary),
+                Modifier.fillMaxSize().padding(12.dp).clip(RoundedCornerShape(32.dp))
+                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f))
+                    .border(3.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(32.dp)),
                 contentAlignment = Alignment.Center,
-            ) { Text("Drop to send to the phone", style = MaterialTheme.typography.headlineSmall) }
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(
+                        Modifier.size(120.dp).clip(MaterialShapes.Cookie9Sided.toShape()).background(MaterialTheme.colorScheme.primary),
+                        contentAlignment = Alignment.Center,
+                    ) { Icon(Icons.Default.FileUpload, null, Modifier.size(48.dp), tint = MaterialTheme.colorScheme.onPrimary) }
+                    Spacer(Modifier.height(20.dp))
+                    Text(
+                        "Drop to send to ${peers.lastOrNull()?.name ?: "the phone"}",
+                        style = MaterialTheme.typography.headlineSmallEmphasized,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                }
+            }
         }
     }
 
@@ -263,7 +294,7 @@ private fun PairingDialog(app: DesktopApp, onDismiss: () -> Unit) {
                     link.hosts.isEmpty() -> Text("No local network address found. Connect to your Wi-Fi/LAN first.")
                     else -> {
                         Text("In LanDrop on the phone, tap \"Scan QR\". The code works once, for 5 minutes.")
-                        Image(qr, "Pairing QR code", Modifier.size(280.dp))
+                        Image(qr, "Pairing QR code", Modifier.size(280.dp).clip(RoundedCornerShape(24.dp)))
                         var copied by remember { mutableStateOf(false) }
                         OutlinedButton(onClick = { Clipboard.write(link.toUri()); copied = true }) {
                             Icon(Icons.Default.ContentCopy, null, Modifier.size(18.dp))

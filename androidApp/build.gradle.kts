@@ -34,6 +34,12 @@ android {
     }
 }
 
+kotlin {
+    compilerOptions {
+        optIn.addAll("androidx.compose.material3.ExperimentalMaterial3Api", "androidx.compose.material3.ExperimentalMaterial3ExpressiveApi")
+    }
+}
+
 dependencies {
     implementation(project(":ui"))
     implementation(libs.activity.compose)

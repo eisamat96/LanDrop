@@ -15,3 +15,21 @@ fun formatTime(epochMs: Long): String {
     val hm = "${t.hour.toString().padStart(2, '0')}:${t.minute.toString().padStart(2, '0')}"
     return if (t.date == today) hm else "${t.day} ${MONTHS[t.month.ordinal]} $hm"
 }
+
+/** "14:05". */
+fun formatClock(epochMs: Long): String {
+    val t = Instant.fromEpochMilliseconds(epochMs).toLocalDateTime(TimeZone.currentSystemDefault())
+    return "${t.hour.toString().padStart(2, '0')}:${t.minute.toString().padStart(2, '0')}"
+}
+
+/** Day group header: "Today", "Yesterday", "3 Oct" or "3 Oct 2025". */
+fun dayLabel(epochMs: Long): String {
+    val tz = TimeZone.currentSystemDefault()
+    val d = Instant.fromEpochMilliseconds(epochMs).toLocalDateTime(tz).date
+    val today = Clock.System.now().toLocalDateTime(tz).date
+    return when (today.toEpochDays() - d.toEpochDays()) {
+        0L -> "Today"
+        1L -> "Yesterday"
+        else -> if (d.year == today.year) "${d.day} ${MONTHS[d.month.ordinal]}" else "${d.day} ${MONTHS[d.month.ordinal]} ${d.year}"
+    }
+}

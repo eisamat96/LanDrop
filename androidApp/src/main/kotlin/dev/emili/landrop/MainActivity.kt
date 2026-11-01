@@ -25,7 +25,22 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.MaterialShapes
+import androidx.compose.material3.toShape
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -37,9 +52,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.AutoDelete
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -98,6 +113,27 @@ class MainActivity : ComponentActivity() {
         intent?.data?.takeIf { it.scheme == "landrop" }?.let { incomingLink.value = it.toString() }
     }
 
+    /** Pairs with [raw] (QR / link), replacing any current pairing. Returns an error message or null. */
+    private suspend fun pairWith(raw: String): String? {
+        val app = landrop
+        val link = PairingLink.parse(raw) ?: return "That isn't a LanDrop pairing code"
+        if (!Permissions.localNetworkGranted(this)) {
+            startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.fromParts("package", packageName, null)))
+            return "LanDrop needs \"Local network\" access: allow it in App info → Permissions → Nearby devices"
+        }
+        return try {
+            val name = app.engine.pair(link, app.deviceName, app.deviceId)
+            Toast.makeText(this, "Paired with $name", Toast.LENGTH_SHORT).show()
+            app.status.value = SyncStatus.Idle
+            Sync.now(app)
+            null
+        } catch (e: PairingException) {
+            e.message
+        } catch (e: Exception) {
+            "Pairing failed: ${e.message}"
+        }
+    }
+
     @Composable
     private fun Root() {
         val app = landrop
@@ -123,6 +159,24 @@ class MainActivity : ComponentActivity() {
         val status by app.status.collectAsState()
         val transfers by app.engine.transfers.transfers.collectAsState()
         var confirmUnpair by remember { mutableStateOf(false) }
+        // A pairing link opened while already paired: confirm, then replace the pairing
+        val deepLink by incomingLink.collectAsState()
+        deepLink?.let { raw ->
+            val newName = PairingLink.parse(raw)?.desktopName ?: "another desktop"
+            AlertDialog(
+                onDismissRequest = { incomingLink.value = null },
+                icon = { Icon(Icons.Default.Link, null) },
+                title = { Text("Pair with $newName?") },
+                text = { Text("This replaces the pairing with $desktopName. History stays.") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        incomingLink.value = null
+                        lifecycleScope.launch { pairWith(raw)?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() } }
+                    }) { Text("Pair") }
+                },
+                dismissButton = { TextButton(onClick = { incomingLink.value = null }) { Text("Cancel") } },
+            )
+        }
         val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
             if (uris.isNotEmpty()) lifecycleScope.launch { Outgoing.uris(app, uris); Sync.now(app, manual = true) }
         }
@@ -170,27 +224,29 @@ class MainActivity : ComponentActivity() {
             actions = actions,
             targetName = desktopName,
             banner = banner,
+            busy = status == SyncStatus.Syncing || transfers.values.any { it.incoming },
             transfers = transfers,
             topActions = {
-                IconButton(onClick = { Sync.now(app, manual = true) }) { Icon(Icons.Default.Sync, "Sync now") }
-                var menu by remember { mutableStateOf(false) }
-                val autoClean by app.autoClean.collectAsState()
-                IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "More") }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    DropdownMenuItem(
-                        text = { Text("Auto-clean history (${dev.emili.landrop.core.db.AUTO_CLEAN_DAYS} days)") },
-                        trailingIcon = { Checkbox(checked = autoClean, onCheckedChange = null) },
-                        onClick = {
-                            app.setAutoClean(!autoClean)
-                            lifecycleScope.launch { app.runAutoClean() }
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Unpair $desktopName") },
-                        leadingIcon = { Icon(Icons.Default.LinkOff, null) },
-                        onClick = { menu = false; confirmUnpair = true },
-                    )
+                IconButton(onClick = { Sync.now(app, manual = true) }, shapes = IconButtonDefaults.shapes()) {
+                    Icon(Icons.Default.Sync, "Sync now")
                 }
+            },
+            menuItems = { close ->
+                val autoClean by app.autoClean.collectAsState()
+                DropdownMenuItem(
+                    text = { Text("Auto-clean after ${dev.emili.landrop.core.db.AUTO_CLEAN_DAYS} days") },
+                    leadingIcon = { Icon(Icons.Default.AutoDelete, null) },
+                    trailingIcon = { Checkbox(checked = autoClean, onCheckedChange = null) },
+                    onClick = {
+                        app.setAutoClean(!autoClean)
+                        lifecycleScope.launch { app.runAutoClean() }
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Unpair $desktopName") },
+                    leadingIcon = { Icon(Icons.Default.LinkOff, null) },
+                    onClick = { close(); confirmUnpair = true },
+                )
             },
         )
         if (confirmUnpair) {
@@ -208,7 +264,6 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun PairScreen() {
-        val app = landrop
         val scope = rememberCoroutineScope()
         var pasted by remember { mutableStateOf("") }
         var busy by remember { mutableStateOf(false) }
@@ -217,52 +272,70 @@ class MainActivity : ComponentActivity() {
 
         fun pair(raw: String) {
             if (busy) return
-            val link = PairingLink.parse(raw)
-            if (link == null) { error = "That isn't a LanDrop pairing code"; return }
-            if (!Permissions.localNetworkGranted(this@MainActivity)) {
-                error = "LanDrop needs \"Local network\" access: allow it in App info → Permissions → Nearby devices"
-                startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.fromParts("package", packageName, null)))
-                return
-            }
             busy = true
             error = null
             scope.launch {
-                try {
-                    val name = app.engine.pair(link, app.deviceName, app.deviceId)
-                    Toast.makeText(this@MainActivity, "Paired with $name", Toast.LENGTH_SHORT).show()
-                    Sync.now(app)
-                } catch (e: PairingException) {
-                    error = e.message
-                } catch (e: Exception) {
-                    error = "Pairing failed: ${e.message}"
-                } finally {
-                    busy = false
-                }
+                error = pairWith(raw)
+                busy = false
             }
         }
 
         LaunchedEffect(deepLink) { deepLink?.let { incomingLink.value = null; pair(it) } }
 
-        Surface(Modifier.fillMaxSize()) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surfaceContainerLowest) {
             Column(
-                Modifier.safeDrawingPadding().padding(24.dp).fillMaxWidth(),
+                Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp).fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text("LanDrop", style = MaterialTheme.typography.headlineMedium)
-                Text("On the desktop, open LanDrop and click the QR icon (or \"Pair a phone…\" in the tray). Then scan it here. Both devices must be on the same network.")
-                Button(onClick = {
-                    error = null
-                    CodeScanner.scan(this@MainActivity, onResult = ::pair, onError = { error = it })
-                }, enabled = !busy) { Text("Scan QR") }
+                Spacer(Modifier.height(32.dp))
+                Box(
+                    Modifier.size(160.dp).clip(MaterialShapes.Cookie12Sided.toShape()).background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (busy) {
+                        LoadingIndicator(Modifier.size(72.dp), color = MaterialTheme.colorScheme.onPrimaryContainer)
+                    } else {
+                        Icon(Icons.Default.QrCodeScanner, null, Modifier.size(64.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                    }
+                }
+                Text("Pair with your computer", style = MaterialTheme.typography.headlineMediumEmphasized, textAlign = TextAlign.Center)
+                Text(
+                    "On the desktop, open LanDrop and click the QR icon (or \"Pair a phone…\" in the tray), then scan it here. " +
+                        "Both devices must be on the same network.",
+                    style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Button(
+                    onClick = {
+                        error = null
+                        CodeScanner.scan(this@MainActivity, onResult = ::pair, onError = { error = it })
+                    },
+                    enabled = !busy,
+                    shapes = ButtonDefaults.shapes(),
+                    contentPadding = ButtonDefaults.contentPaddingFor(ButtonDefaults.MediumContainerHeight),
+                    modifier = Modifier.heightIn(min = ButtonDefaults.MediumContainerHeight).fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.QrCodeScanner, null, Modifier.size(ButtonDefaults.iconSizeFor(ButtonDefaults.MediumContainerHeight)))
+                    Spacer(Modifier.size(ButtonDefaults.iconSpacingFor(ButtonDefaults.MediumContainerHeight)))
+                    Text("Scan QR", style = ButtonDefaults.textStyleFor(ButtonDefaults.MediumContainerHeight))
+                }
+                Text("or", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedTextField(
                     value = pasted, onValueChange = { pasted = it },
-                    label = { Text("…or paste the landrop://pair link") },
+                    label = { Text("Paste the landrop://pair link") },
+                    shape = RoundedCornerShape(20.dp),
                     modifier = Modifier.fillMaxWidth(), singleLine = true,
                 )
-                OutlinedButton(onClick = { pair(pasted) }, enabled = pasted.isNotBlank() && !busy) { Text("Pair") }
-                if (busy) CircularProgressIndicator()
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                OutlinedButton(
+                    onClick = { pair(pasted) }, enabled = pasted.isNotBlank() && !busy,
+                    shapes = ButtonDefaults.shapes(), modifier = Modifier.fillMaxWidth(),
+                ) { Text("Pair") }
+                error?.let {
+                    Surface(color = MaterialTheme.colorScheme.errorContainer, shape = RoundedCornerShape(16.dp)) {
+                        Text(it, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onErrorContainer)
+                    }
+                }
             }
         }
     }

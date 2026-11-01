@@ -14,7 +14,7 @@ kotlin {
     }
 
     compilerOptions {
-        optIn.addAll("androidx.compose.material3.ExperimentalMaterial3Api", "kotlin.time.ExperimentalTime")
+        optIn.addAll("androidx.compose.material3.ExperimentalMaterial3Api", "androidx.compose.material3.ExperimentalMaterial3ExpressiveApi", "kotlin.time.ExperimentalTime")
     }
 
     sourceSets {
@@ -28,6 +28,7 @@ kotlin {
             implementation(libs.coroutines.core)
             implementation(libs.datetime)
             implementation(libs.coil.compose)
+            implementation(libs.compose.backhandler)
         }
     }
 }

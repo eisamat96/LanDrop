@@ -38,3 +38,10 @@ Project note: `~/Vault/projects/landrop/landrop.md`. Build conventions copied fr
 - QR scanning uses the Google code scanner (Play services, no CAMERA permission). R8: ML Kit/Firebase registrars are built by reflection; keep their constructors
   (`androidApp/proguard-rules.pro`). Retrace phone crashes with
   `~/Android/Sdk/cmdline-tools/*/bin/retrace androidApp/build/outputs/mapping/release/mapping.txt <log>`.
+
+## UI / Material 3 Expressive
+- `material3` is pinned to the **alpha** `1.12.0-alpha03` on purpose: stable 1.9.0 has no Expressive APIs
+  (MaterialExpressiveTheme, MotionScheme.expressive, LoadingIndicator, wavy progress, MaterialShapes, IconButton shapes).
+  Move to the first stable release that has them. Opt-in `ExperimentalMaterial3ExpressiveApi` is set in every module.
+- Design language: segmented list grouped by day (24dp outer / 6dp inner corners), kind badges in MaterialShapes
+  (text = Cookie9Sided, link = Clover4Leaf, file = Square), pill composer, Delivered/Waiting labels.
