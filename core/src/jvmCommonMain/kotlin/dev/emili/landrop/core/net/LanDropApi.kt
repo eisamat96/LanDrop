@@ -6,6 +6,7 @@ import dev.emili.landrop.core.OutboxResponse
 import dev.emili.landrop.core.PairRequest
 import dev.emili.landrop.core.PairResponse
 import dev.emili.landrop.core.PingResponse
+import dev.emili.landrop.core.WaitResponse
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.request.HttpRequestBuilder
@@ -60,6 +61,9 @@ class LanDropApi(private val client: HttpClient, private val token: String?) {
             setBody(StreamContent(open, item.size, item.mime, onProgress))
         }
     }
+
+    /** Long-poll; returns how many items wait for this phone (0 after the desktop's timeout). */
+    suspend fun waitForItems(base: String): Int = client.get("$base/wait") { auth() }.body<WaitResponse>().pending
 
     suspend fun outbox(base: String): List<ItemDto> = client.get("$base/outbox") { auth() }.body<OutboxResponse>().items
 

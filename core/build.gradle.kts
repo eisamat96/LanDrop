@@ -26,7 +26,6 @@ kotlin {
             implementation(libs.ktor.client.content.negotiation)
             implementation(libs.ktor.serialization.json)
             api(libs.room.runtime)
-            implementation(libs.sqlite.bundled)
             api(libs.kermit)
         }
         commonTest.dependencies {
@@ -40,8 +39,13 @@ kotlin {
                 api(libs.ktor.client.okhttp)
             }
         }
-        val desktopMain by getting { dependsOn(jvmCommonMain) }
+        // Desktop bundles SQLite; Android uses the platform's (saves ~2.4 MB of native libs in the APK)
+        val desktopMain by getting {
+            dependsOn(jvmCommonMain)
+            dependencies { implementation(libs.sqlite.bundled) }
+        }
         androidMain.get().dependsOn(jvmCommonMain)
+        androidMain.dependencies { implementation(libs.sqlite.framework) }
     }
 }
 

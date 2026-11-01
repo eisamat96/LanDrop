@@ -42,5 +42,12 @@ data class ItemDto(
 @Serializable
 data class OutboxResponse(val items: List<ItemDto>)
 
+/** Answer to the `GET /wait` long-poll: how many items wait for the phone (0 = timed out, nothing new). */
+@Serializable
+data class WaitResponse(val pending: Int)
+
+/** How long the desktop holds a `/wait` request open before answering "nothing". */
+const val WAIT_TIMEOUT_MS = 25_000L
+
 @Serializable
 data class AckRequest(val ids: List<String>)

@@ -17,6 +17,7 @@ import io.ktor.client.plugins.ClientRequestException
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -124,6 +125,36 @@ class SyncEngine(
                     SyncResult.Done(peer.name, sent, received, failed)
                 } catch (e: ClientRequestException) {
                     if (e.response.status == HttpStatusCode.Unauthorized) SyncResult.Unauthorized else throw e
+                }
+            }
+        }
+    }
+
+    /**
+     * Keeps a long-poll open to the desktop and calls [onPending] whenever it has items queued for
+     * this phone. Meant to run only while the app is on screen; runs until cancelled.
+     * Unreachable desktop or an old desktop without `/wait`: retries every [retryMs].
+     */
+    suspend fun watch(retryMs: Long = 15_000, onPending: suspend () -> Unit) = withContext(Dispatchers.IO) {
+        while (true) {
+            val peer = desktop()
+            if (peer == null) { delay(retryMs); continue }
+            val pending = try {
+                clientFactory(peer.fingerprint).use { client ->
+                    val api = LanDropApi(client, peer.token)
+                    findDesktop(api, peer)?.let { api.waitForItems(it) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log.d { "watch: ${e::class.simpleName}" }
+                null
+            }
+            when {
+                pending == null -> delay(retryMs)
+                pending > 0 -> {
+                    onPending()
+                    delay(1_500) // let the sync ack before asking again
                 }
             }
         }

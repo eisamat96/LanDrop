@@ -67,11 +67,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import dev.emili.landrop.core.PairingLink
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import dev.emili.landrop.core.db.ItemEntity
 import dev.emili.landrop.core.sync.PairingException
 import dev.emili.landrop.core.db.Direction
 import dev.emili.landrop.ui.HistoryActions
 import dev.emili.landrop.ui.ItemAction
+import dev.emili.landrop.ui.MenuEntry
 import androidx.core.net.toUri
 import dev.emili.landrop.ui.HistoryScreen
 import dev.emili.landrop.ui.LanDropTheme
@@ -90,6 +93,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         handle(intent)
+        // While LanDrop is on screen, hold a long-poll to the desktop so new items appear without a refresh
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) { landrop.engine.watch { Sync.now(landrop) } }
+        }
         setContent {
             val dynamic: ((Boolean) -> androidx.compose.material3.ColorScheme)? =
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
@@ -219,6 +226,7 @@ class MainActivity : ComponentActivity() {
             is SyncStatus.Synced -> "Synced with $desktopName at ${formatTime(s.at)}"
             SyncStatus.Idle -> null
         }
+        val autoClean by app.autoClean.collectAsState()
         HistoryScreen(
             items = items,
             actions = actions,
@@ -231,23 +239,13 @@ class MainActivity : ComponentActivity() {
                     Icon(Icons.Default.Sync, "Sync now")
                 }
             },
-            menuItems = { close ->
-                val autoClean by app.autoClean.collectAsState()
-                DropdownMenuItem(
-                    text = { Text("Auto-clean after ${dev.emili.landrop.core.db.AUTO_CLEAN_DAYS} days") },
-                    leadingIcon = { Icon(Icons.Default.AutoDelete, null) },
-                    trailingIcon = { Checkbox(checked = autoClean, onCheckedChange = null) },
-                    onClick = {
-                        app.setAutoClean(!autoClean)
-                        lifecycleScope.launch { app.runAutoClean() }
-                    },
-                )
-                DropdownMenuItem(
-                    text = { Text("Unpair $desktopName") },
-                    leadingIcon = { Icon(Icons.Default.LinkOff, null) },
-                    onClick = { close(); confirmUnpair = true },
-                )
-            },
+            menuItems = listOf(
+                MenuEntry("Auto-clean after ${dev.emili.landrop.core.db.AUTO_CLEAN_DAYS} days", Icons.Default.AutoDelete, checked = autoClean) {
+                    app.setAutoClean(!autoClean)
+                    lifecycleScope.launch { app.runAutoClean() }
+                },
+                MenuEntry("Unpair $desktopName", Icons.Default.LinkOff) { confirmUnpair = true },
+            ),
         )
         if (confirmUnpair) {
             AlertDialog(

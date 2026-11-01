@@ -26,6 +26,10 @@ interface ItemDao {
     @Query("SELECT * FROM items WHERE direction = 'OUT' AND delivered = 0 ORDER BY created_at")
     suspend fun pendingOut(): List<ItemEntity>
 
+    /** Deliverable OUT items (no error such as a deleted file), for the `/wait` long-poll. */
+    @Query("SELECT COUNT(*) FROM items WHERE direction = 'OUT' AND delivered = 0 AND error IS NULL")
+    fun observeDeliverableOut(): Flow<Int>
+
     @Query("UPDATE items SET delivered = 1, delivered_at = :at, error = NULL WHERE direction = 'OUT' AND id IN (:ids)")
     suspend fun markDelivered(ids: List<String>, at: Long)
 

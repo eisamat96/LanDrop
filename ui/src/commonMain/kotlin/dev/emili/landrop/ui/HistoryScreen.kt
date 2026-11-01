@@ -6,7 +6,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -42,11 +41,8 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SouthWest
 import androidx.compose.material.icons.filled.SyncAlt
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -145,8 +141,8 @@ fun HistoryScreen(
     busy: Boolean = false,
     transfers: Map<String, Transfer> = emptyMap(),
     topActions: @Composable RowScope.() -> Unit = {},
-    /** Platform entries for the top bar's overflow menu; "Clear history" is always added last. */
-    menuItems: @Composable ColumnScope.(close: () -> Unit) -> Unit = {},
+    /** Platform entries for the top bar's overflow menu; "Clear history" gets its own group after them. */
+    menuItems: List<MenuEntry> = emptyList(),
 ) {
     var confirmClear by remember { mutableStateOf(false) }
     var searching by rememberSaveable { mutableStateOf(false) }
@@ -198,16 +194,15 @@ fun HistoryScreen(
                         var menu by remember { mutableStateOf(false) }
                         Box {
                             IconButton(onClick = { menu = true }, shapes = IconButtonDefaults.shapes()) { Icon(Icons.Default.MoreVert, "More") }
-                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = RoundedCornerShape(20.dp)) {
-                                menuItems { menu = false }
-                                if (items.isNotEmpty()) {
-                                    DropdownMenuItem(
-                                        text = { Text("Clear history") },
-                                        leadingIcon = { Icon(Icons.Default.DeleteSweep, null) },
-                                        onClick = { menu = false; confirmClear = true },
-                                    )
-                                }
-                            }
+                            GroupedMenu(
+                                expanded = menu,
+                                onDismiss = { menu = false },
+                                groups = listOf(
+                                    menuItems,
+                                    if (items.isEmpty()) emptyList()
+                                    else listOf(MenuEntry("Clear history", Icons.Default.DeleteSweep, destructive = true) { confirmClear = true }),
+                                ),
+                            )
                         }
                     }
                 },
@@ -418,28 +413,20 @@ private fun ItemRow(item: ItemEntity, actions: HistoryActions, transfer: Transfe
             }
             Box {
                 IconButton(onClick = { menu = true }, shapes = IconButtonDefaults.shapes()) { Icon(Icons.Default.MoreVert, "More") }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = RoundedCornerShape(20.dp)) {
-                    if (item.kind != Kind.TEXT && (item.kind == Kind.LINK || item.localPath != null)) {
-                        DropdownMenuItem(
-                            text = { Text("Open") },
-                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, null) },
-                            onClick = { menu = false; actions.open(item) },
-                        )
-                    }
-                    actions.extraActions(item).forEach { action ->
-                        DropdownMenuItem(
-                            text = { Text(action.label) },
-                            leadingIcon = { Icon(action.icon, null) },
-                            onClick = { menu = false; action.run() },
-                        )
-                    }
-                    HorizontalDivider()
-                    DropdownMenuItem(
-                        text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-                        leadingIcon = { Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error) },
-                        onClick = { menu = false; actions.delete(item) },
-                    )
-                }
+                GroupedMenu(
+                    expanded = menu,
+                    onDismiss = { menu = false },
+                    groups = listOf(
+                        buildList {
+                            if (item.kind != Kind.TEXT && (item.kind == Kind.LINK || item.localPath != null)) {
+                                add(MenuEntry("Open", Icons.AutoMirrored.Filled.OpenInNew) { actions.open(item) })
+                            }
+                            if (item.kind != Kind.FILE) add(MenuEntry("Copy", Icons.Default.ContentCopy) { actions.copy(item) })
+                            actions.extraActions(item).forEach { add(MenuEntry(it.label, it.icon, run = it.run)) }
+                        },
+                        listOf(MenuEntry("Delete", Icons.Default.Delete, destructive = true) { actions.delete(item) }),
+                    ),
+                )
             }
         }
     }

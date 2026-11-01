@@ -73,6 +73,7 @@ import dev.emili.landrop.dbus.SessionBus
 import dev.emili.landrop.dbus.TrayAction
 import dev.emili.landrop.ui.HistoryScreen
 import dev.emili.landrop.ui.LanDropTheme
+import dev.emili.landrop.ui.MenuEntry
 import java.awt.datatransfer.DataFlavor
 import java.awt.image.BufferedImage
 import java.io.File
@@ -242,13 +243,7 @@ private fun DesktopScreen(app: DesktopApp) {
             topActions = {
                 IconButton(onClick = { app.pairingOpen.value = true }, shapes = IconButtonDefaults.shapes()) { Icon(Icons.Default.QrCode2, "Pair a phone") }
             },
-            menuItems = { close ->
-                DropdownMenuItem(
-                    text = { Text("Devices and settings") },
-                    leadingIcon = { Icon(Icons.Default.Settings, null) },
-                    onClick = { close(); app.devicesOpen.value = true },
-                )
-            },
+            menuItems = listOf(MenuEntry("Devices and settings", Icons.Default.Settings) { app.devicesOpen.value = true }),
         )
         if (dragging) {
             Box(

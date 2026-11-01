@@ -16,6 +16,8 @@ import io.ktor.client.plugins.ClientRequestException
 import io.ktor.client.request.get
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.net.ServerSocket
@@ -40,7 +42,7 @@ class EndToEndTest {
     private val inbox = File(tmp, "inbox")
     private val received = mutableListOf<ItemEntity>()
     @Volatile private var deskName = "desk"
-    private val server = startServer(identity, port, ServerContext({ deskName }, desktopDb, pairing, inbox, onReceived = { received += it }))
+    private val server = startServer(identity, port, ServerContext({ deskName }, desktopDb, pairing, inbox, onReceived = { received += it }, waitTimeoutMs = 600))
 
     private val phoneDb = createInMemoryDatabase()
     private val phoneFiles = TempFileStore(File(tmp, "phone"))
@@ -191,6 +193,29 @@ class EndToEndTest {
         deskName = "workstation"
         phone.syncNow()
         assertEquals("workstation", phone.desktop()!!.name)
+    }
+
+    @Test fun waitAnswersWhenSomethingIsQueued() = runBlocking {
+        paired()
+        val token = phone.desktop()!!.token
+        pinnedHttpClient(identity.fingerprint).use { client ->
+            val api = dev.emili.landrop.core.net.LanDropApi(client, token)
+            assertEquals(0, api.waitForItems("https://127.0.0.1:$port")) // nothing: times out with 0
+            val waiting = async { api.waitForItems("https://127.0.0.1:$port") }
+            kotlinx.coroutines.delay(150)
+            desktopApp.queueText("ping me")
+            assertEquals(1, waiting.await())
+        }
+    }
+
+    @Test fun watchTriggersSync() = runBlocking {
+        paired()
+        desktopApp.queueText("arrives by itself")
+        val synced = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val job = launch(kotlinx.coroutines.Dispatchers.IO) { phone.watch(retryMs = 100) { phone.syncNow(); synced.complete(Unit) } }
+        kotlinx.coroutines.withTimeout(5_000) { synced.await() }
+        job.cancel()
+        assertTrue(phoneDb.items().observeAllOnce().any { it.text == "arrives by itself" })
     }
 
     @Test fun pingReportsName() = runBlocking {

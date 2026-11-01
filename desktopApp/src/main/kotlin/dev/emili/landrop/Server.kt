@@ -9,6 +9,8 @@ import dev.emili.landrop.core.PairRequest
 import dev.emili.landrop.core.PairResponse
 import dev.emili.landrop.core.PingResponse
 import dev.emili.landrop.core.TransferTracker
+import dev.emili.landrop.core.WAIT_TIMEOUT_MS
+import dev.emili.landrop.core.WaitResponse
 import dev.emili.landrop.core.db.Direction
 import dev.emili.landrop.core.db.ItemEntity
 import dev.emili.landrop.core.db.LanDropDatabase
@@ -37,7 +39,9 @@ import io.ktor.server.routing.post
 import io.ktor.server.routing.put
 import io.ktor.server.routing.routing
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.UUID
 
@@ -55,6 +59,7 @@ class ServerContext(
     /** Files being received from / pulled by the phone, for progress bars. */
     val transfers: TransferTracker = TransferTracker(),
     val now: () -> Long = System::currentTimeMillis,
+    val waitTimeoutMs: Long = WAIT_TIMEOUT_MS,
 )
 
 typealias LanDropServer = EmbeddedServer<*, *>
@@ -113,6 +118,16 @@ fun Application.landropModule(ctx: ServerContext) {
                     exists
                 }
                 call.respond(OutboxResponse(items.map { it.toDto() }))
+            }
+        }
+        // Long-poll: answers as soon as something is queued for the phone, or after WAIT_TIMEOUT_MS with 0.
+        // The phone holds one of these open while LanDrop is on screen, so items show up without a refresh.
+        get("/wait") {
+            call.withPeer(ctx) {
+                val pending = withTimeoutOrNull(ctx.waitTimeoutMs) {
+                    ctx.db.items().observeDeliverableOut().first { it > 0 }
+                } ?: 0
+                call.respond(WaitResponse(pending))
             }
         }
         get("/files/{id}") {
