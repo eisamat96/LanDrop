@@ -53,6 +53,9 @@ interface PeerDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(peer: PeerEntity)
 
+    @Query("UPDATE peers SET name = :name WHERE id = :id")
+    suspend fun rename(id: String, name: String)
+
     @Query("UPDATE peers SET last_host = :host, last_seen = :at WHERE id = :id")
     suspend fun seen(id: String, host: String?, at: Long)
 

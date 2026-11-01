@@ -45,7 +45,8 @@ private val log = Logger.withTag("Server")
 
 /** Everything the HTTP routes need; implemented by the desktop app and by tests. */
 class ServerContext(
-    val desktopName: String,
+    /** Read on every request so a rename applies at once. */
+    val desktopName: () -> String,
     val db: LanDropDatabase,
     val pairing: PairingManager,
     /** Received files go here (`~/Downloads/LanDrop`). */
@@ -91,7 +92,7 @@ fun Application.landropModule(ctx: ServerContext) {
             ctx.db.peers().upsert(PeerEntity(id = id, name = name, token = sha256Hex(token), pairedAt = ctx.now()))
             log.i { "Paired with $name" }
             ctx.pairing.notifyPaired(name)
-            call.respond(PairResponse(token, ctx.desktopName))
+            call.respond(PairResponse(token, ctx.desktopName()))
         }
         post("/unpair") {
             call.withPeer(ctx) { peer ->
@@ -101,7 +102,7 @@ fun Application.landropModule(ctx: ServerContext) {
             }
         }
         get("/ping") {
-            call.withPeer(ctx) { call.respond(PingResponse(ctx.desktopName)) }
+            call.withPeer(ctx) { call.respond(PingResponse(ctx.desktopName())) }
         }
         get("/outbox") {
             call.withPeer(ctx) {

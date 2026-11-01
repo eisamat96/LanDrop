@@ -21,6 +21,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -283,11 +284,23 @@ private fun PairingDialog(app: DesktopApp, onDismiss: () -> Unit) {
 @Composable
 private fun DevicesDialog(app: DesktopApp, peers: List<dev.emili.landrop.core.db.PeerEntity>, onDismiss: () -> Unit) {
     var autostart by remember { mutableStateOf(Autostart.enabled) }
+    val currentName by app.name.collectAsState()
+    var nameField by remember { mutableStateOf(currentName) }
+    val close = { app.rename(nameField); onDismiss() }
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = close,
         title = { Text("Devices and settings") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = nameField,
+                    onValueChange = { nameField = it.take(64) },
+                    label = { Text("This computer's name") },
+                    placeholder = { Text(app.defaultName) },
+                    supportingText = { Text("Shown on your phone; updates on its next sync") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 if (peers.isEmpty()) Text("No paired phones.")
                 peers.forEach { peer ->
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -319,7 +332,7 @@ private fun DevicesDialog(app: DesktopApp, peers: List<dev.emili.landrop.core.db
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+        confirmButton = { TextButton(onClick = close) { Text("Close") } },
     )
 }
 

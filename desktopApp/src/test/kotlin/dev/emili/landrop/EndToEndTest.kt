@@ -39,7 +39,8 @@ class EndToEndTest {
     private val pairing = PairingManager()
     private val inbox = File(tmp, "inbox")
     private val received = mutableListOf<ItemEntity>()
-    private val server = startServer(identity, port, ServerContext("desk", desktopDb, pairing, inbox, onReceived = { received += it }))
+    @Volatile private var deskName = "desk"
+    private val server = startServer(identity, port, ServerContext({ deskName }, desktopDb, pairing, inbox, onReceived = { received += it }))
 
     private val phoneDb = createInMemoryDatabase()
     private val phoneFiles = TempFileStore(File(tmp, "phone"))
@@ -183,6 +184,13 @@ class EndToEndTest {
         inbox.mkdirs()
         File(inbox, "a.txt").writeText("1")
         assertEquals("a (1).txt", freeName(inbox, "a.txt").name)
+    }
+
+    @Test fun renamedDesktopReachesPhone() = runBlocking {
+        paired()
+        deskName = "workstation"
+        phone.syncNow()
+        assertEquals("workstation", phone.desktop()!!.name)
     }
 
     @Test fun pingReportsName() = runBlocking {

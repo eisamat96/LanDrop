@@ -38,7 +38,10 @@ class DesktopApp(
     val identity = Identity.loadOrCreate(dataDir)
     val db: LanDropDatabase = createDatabase(File(dataDir, "landrop.db"))
     val pairing = PairingManager()
-    val name: String = runCatching { InetAddress.getLocalHost().hostName }.getOrDefault("Desktop").substringBefore('.')
+    private val settings = Settings(File(dataDir, "settings.properties"))
+    val defaultName: String = runCatching { InetAddress.getLocalHost().hostName }.getOrDefault("Desktop").substringBefore('.')
+    /** Name shown on the phone; editable in Devices and settings. */
+    val name = MutableStateFlow(settings["name"]?.takeIf { it.isNotBlank() } ?: defaultName)
 
     val windowVisible = MutableStateFlow(true)
     val pairingOpen = MutableStateFlow(false)
@@ -48,10 +51,10 @@ class DesktopApp(
     val transfers = dev.emili.landrop.core.TransferTracker()
 
     private lateinit var server: LanDropServer
-    private val mdns = MdnsAdvertiser(name, port, identity.fingerprint)
+    private var mdns = MdnsAdvertiser(name.value, port, identity.fingerprint)
 
     fun start() {
-        server = startServer(identity, port, ServerContext(name, db, pairing, inbox, onReceived = ::onReceived, transfers = transfers))
+        server = startServer(identity, port, ServerContext({ name.value }, db, pairing, inbox, onReceived = ::onReceived, transfers = transfers))
         mdns.start()
         Logger.i { "Listening on https://0.0.0.0:$port, fingerprint ${identity.fingerprint}" }
     }
@@ -65,7 +68,19 @@ class DesktopApp(
 
     fun show() { windowVisible.value = true }
 
-    fun pairingLink(code: String) = PairingLink(lanAddresses().map { it.hostAddress }, port, identity.fingerprint, code, name)
+    /** Renames this computer; phones pick the new name up on their next sync. */
+    fun rename(newName: String) {
+        val clean = newName.trim().take(64)
+        if (clean == name.value) return
+        name.value = clean.ifEmpty { defaultName }
+        settings["name"] = clean.ifEmpty { null }
+        scope.launch {
+            mdns.stop()
+            mdns = MdnsAdvertiser(name.value, port, identity.fingerprint).also { it.start() }
+        }
+    }
+
+    fun pairingLink(code: String) = PairingLink(lanAddresses().map { it.hostAddress }, port, identity.fingerprint, code, name.value)
 
     private suspend fun targetName(): String = db.peers().all().lastOrNull()?.name ?: "phone"
 

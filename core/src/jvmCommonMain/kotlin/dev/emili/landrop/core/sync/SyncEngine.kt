@@ -142,8 +142,10 @@ class SyncEngine(
     private suspend fun tryHost(api: LanDropApi, peer: PeerEntity, host: String): String? {
         val base = "https://${hostPort(host, peer.port)}"
         return try {
-            api.ping(base)
+            val ping = api.ping(base)
             db.peers().seen(peer.id, host, now())
+            // The desktop may have been renamed since pairing
+            if (ping.name.isNotBlank() && ping.name != peer.name) db.peers().rename(peer.id, ping.name)
             base
         } catch (e: CancellationException) {
             throw e
