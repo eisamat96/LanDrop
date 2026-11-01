@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Notes
 import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -43,6 +45,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -54,6 +58,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isShiftPressed
@@ -105,6 +112,9 @@ fun HistoryScreen(
     topActions: @Composable RowScope.() -> Unit = {},
 ) {
     var confirmClear by remember { mutableStateOf(false) }
+    var searching by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    val shown = remember(items, query) { if (query.isBlank()) items else items.filter { it.matches(query.trim()) } }
     val listState = rememberLazyListState()
     // Newest is on top: follow it when something arrives or is sent, unless the user scrolled far down to read
     val newest = items.firstOrNull()
@@ -117,11 +127,24 @@ fun HistoryScreen(
         modifier = modifier,
         topBar = {
             TopAppBar(
-                title = { Text("LanDrop") },
+                title = {
+                    if (searching) {
+                        SearchField(query, { query = it }) { searching = false; query = "" }
+                    } else {
+                        Text("LanDrop")
+                    }
+                },
                 actions = {
-                    topActions()
-                    if (items.isNotEmpty()) {
-                        IconButton(onClick = { confirmClear = true }) { Icon(Icons.Default.DeleteSweep, "Clear history") }
+                    if (searching) {
+                        IconButton(onClick = { searching = false; query = "" }) { Icon(Icons.Default.Close, "Close search") }
+                    } else {
+                        if (items.isNotEmpty()) {
+                            IconButton(onClick = { searching = true }) { Icon(Icons.Default.Search, "Search history") }
+                        }
+                        topActions()
+                        if (items.isNotEmpty()) {
+                            IconButton(onClick = { confirmClear = true }) { Icon(Icons.Default.DeleteSweep, "Clear history") }
+                        }
                     }
                 },
             )
@@ -142,6 +165,10 @@ fun HistoryScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+            } else if (shown.isEmpty()) {
+                Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+                    Text("No items match “$query”.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             } else {
                 LazyColumn(
                     state = listState,
@@ -149,7 +176,7 @@ fun HistoryScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    items(items, key = { it.id }) { ItemRow(it, actions, transfers[it.id]) }
+                    items(shown, key = { it.id }) { ItemRow(it, actions, transfers[it.id]) }
                 }
             }
         }
@@ -275,4 +302,28 @@ private fun ItemEntity.meta(): String = buildString {
         append("To $peer · ${formatTime(createdAt)} · ")
         append(if (delivered) "delivered" else "waiting")
     }
+}
+
+private fun ItemEntity.matches(q: String): Boolean =
+    text?.contains(q, ignoreCase = true) == true ||
+        fileName?.contains(q, ignoreCase = true) == true ||
+        peer.contains(q, ignoreCase = true)
+
+@Composable
+private fun SearchField(query: String, onChange: (String) -> Unit, onClose: () -> Unit) {
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    TextField(
+        value = query,
+        onValueChange = onChange,
+        placeholder = { Text("Search history") },
+        singleLine = true,
+        colors = TextFieldDefaults.colors(
+            focusedContainerColor = Color.Transparent,
+            unfocusedContainerColor = Color.Transparent,
+        ),
+        modifier = Modifier.fillMaxWidth().focusRequester(focus).onPreviewKeyEvent {
+            if (it.type == KeyEventType.KeyDown && it.key == Key.Escape) { onClose(); true } else false
+        },
+    )
 }
