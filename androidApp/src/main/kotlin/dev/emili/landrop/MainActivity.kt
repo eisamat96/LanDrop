@@ -60,6 +60,8 @@ import dev.emili.landrop.ui.ItemAction
 import androidx.core.net.toUri
 import dev.emili.landrop.ui.HistoryScreen
 import dev.emili.landrop.ui.LanDropTheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import dev.emili.landrop.ui.formatTime
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
@@ -73,7 +75,13 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         handle(intent)
-        setContent { LanDropTheme { Root() } }
+        setContent {
+            val dynamic: ((Boolean) -> androidx.compose.material3.ColorScheme)? =
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                    { dark -> if (dark) dynamicDarkColorScheme(this) else dynamicLightColorScheme(this) }
+                } else null
+            LanDropTheme(dynamic = dynamic) { Root() }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
