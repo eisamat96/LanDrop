@@ -12,7 +12,10 @@ import dev.emili.landrop.core.db.createDatabase
 import dev.emili.landrop.core.formatSize
 import dev.emili.landrop.core.linkUrl
 import dev.emili.landrop.dbus.SessionBus
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.FolderOpen
 import dev.emili.landrop.ui.HistoryActions
+import dev.emili.landrop.ui.ItemAction
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -70,7 +73,32 @@ class DesktopApp(
             Kind.FILE -> "${item.fileName} (${formatSize(item.size ?: 0)}) saved to ${inbox.name}"
             else -> item.text.orEmpty().take(200)
         }
-        bus?.notify("From ${item.peer}", body)
+        val buttons = buildMap<String, () -> Unit> {
+            when (item.kind) {
+                Kind.FILE -> {
+                    put("Open file") { open(item) }
+                    put("Show in folder") { reveal(item) }
+                }
+                Kind.LINK -> put("Open link") { open(item) }
+                Kind.TEXT -> put("Copy") { copy(item) }
+            }
+        }
+        bus?.notify("From ${item.peer}", body, onClick = ::show, buttons = buttons)
+    }
+
+    override val enterSends get() = true
+
+    override fun thumbnail(item: ItemEntity): Any? = item.localPath?.let(::File)?.takeIf { it.isFile }
+
+    override fun extraActions(item: ItemEntity): List<ItemAction> = buildList {
+        if (item.kind == Kind.FILE && item.localPath?.let { File(it).isFile } == true) {
+            add(ItemAction("Show in folder", Icons.Default.FolderOpen) { reveal(item) })
+        }
+    }
+
+    fun reveal(item: ItemEntity) {
+        val file = item.localPath?.let(::File)?.takeIf { it.exists() } ?: return flash("File no longer exists")
+        scope.launch { if (bus?.showInFolder(file) != true) xdgOpen(file.parentFile.absolutePath) }
     }
 
     private fun flash(text: String) {

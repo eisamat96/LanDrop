@@ -28,9 +28,11 @@ object Outgoing {
         var n = 0
         for (uri in uris) {
             val copied = runCatching { app.files.copyToOutbox(uri) }.getOrNull() ?: continue
+            val id = UUID.randomUUID().toString()
+            if (copied.mime.startsWith("image/")) app.files.saveThumbnail(uri, id)
             app.db.items().insert(
                 ItemEntity(
-                    UUID.randomUUID().toString(), System.currentTimeMillis(), Direction.OUT, Kind.FILE, target,
+                    id, System.currentTimeMillis(), Direction.OUT, Kind.FILE, target,
                     fileName = copied.name, mime = copied.mime, size = copied.size, localPath = copied.path,
                 ),
             )
@@ -68,4 +70,17 @@ fun openItem(context: Context, item: ItemEntity) {
     } catch (e: ActivityNotFoundException) {
         Toast.makeText(context, "No app can open this", Toast.LENGTH_SHORT).show()
     }
+}
+
+/** Android share sheet for a history item: received files by URI, text as text. */
+fun shareIntent(item: ItemEntity): Intent? {
+    val send = when {
+        item.kind == Kind.FILE && item.direction == Direction.IN && item.localPath != null ->
+            Intent(Intent.ACTION_SEND).setType(item.mime ?: "*/*")
+                .putExtra(Intent.EXTRA_STREAM, item.localPath!!.toUri())
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        item.kind != Kind.FILE -> Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, item.text)
+        else -> return null
+    }
+    return Intent.createChooser(send, null)
 }

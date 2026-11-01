@@ -39,6 +39,11 @@ import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.DragAndDropTarget
 import androidx.compose.ui.draganddrop.awtTransferable
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.DpSize
@@ -139,6 +144,13 @@ fun main(args: Array<String>) {
             visible = visible,
             title = "LanDrop" + (SessionBus.PROFILE?.let { " ($it)" } ?: ""),
             state = rememberWindowState(size = DpSize(560.dp, 760.dp)),
+            onPreviewKeyEvent = { e ->
+                // Ctrl+V with files copied in the file manager sends them; text paste stays with the text field
+                if (e.type == KeyEventType.KeyDown && e.isCtrlPressed && e.key == Key.V) {
+                    val files = Clipboard.readFiles()
+                    if (files.isNotEmpty()) { app.sendFiles(files); true } else false
+                } else false
+            },
         ) {
             LaunchedEffect(Unit) {
                 debugScreenshots(window) { action ->

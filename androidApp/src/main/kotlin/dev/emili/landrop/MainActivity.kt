@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.LinkOff
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -49,7 +50,10 @@ import androidx.lifecycle.lifecycleScope
 import dev.emili.landrop.core.PairingLink
 import dev.emili.landrop.core.db.ItemEntity
 import dev.emili.landrop.core.sync.PairingException
+import dev.emili.landrop.core.db.Direction
 import dev.emili.landrop.ui.HistoryActions
+import dev.emili.landrop.ui.ItemAction
+import androidx.core.net.toUri
 import dev.emili.landrop.ui.HistoryScreen
 import dev.emili.landrop.ui.LanDropTheme
 import dev.emili.landrop.ui.formatTime
@@ -125,8 +129,17 @@ class MainActivity : ComponentActivity() {
                 override val attach: (() -> Unit) = { pick.launch(arrayOf("*/*")) }
                 override fun open(item: ItemEntity) = openItem(context, item)
                 override fun copy(item: ItemEntity) = copyToClipboard(context, item.text.orEmpty())
-                override fun delete(item: ItemEntity) { lifecycleScope.launch { app.db.items().delete(item.id) } }
+                override fun delete(item: ItemEntity) {
+                    lifecycleScope.launch { app.db.items().delete(item.id); app.files.thumbnailFile(item.id).delete() }
+                }
                 override fun clearAll() { lifecycleScope.launch { app.db.items().deleteAll() } }
+                override fun thumbnail(item: ItemEntity): Any? = when {
+                    item.direction == Direction.IN -> item.localPath?.toUri()
+                    else -> app.files.thumbnailFile(item.id).takeIf { it.exists() }
+                }
+                override fun extraActions(item: ItemEntity): List<ItemAction> = listOfNotNull(
+                    shareIntent(item)?.let { intent -> ItemAction("Share…", Icons.Default.Share) { startActivity(intent) } },
+                )
             }
         }
         val banner = when (val s = status) {

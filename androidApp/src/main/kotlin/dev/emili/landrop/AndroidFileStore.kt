@@ -44,6 +44,18 @@ class AndroidFileStore(private val context: Context) : FileStore {
 
     data class Copied(val path: String, val name: String, val size: Long, val mime: String)
 
+    private val thumbs = File(context.filesDir, "thumbs").apply { mkdirs() }
+
+    /** Small JPEG kept after the outgoing copy is deleted, so sent photos still show in the history. */
+    fun thumbnailFile(itemId: String) = File(thumbs, "$itemId.jpg")
+
+    fun saveThumbnail(uri: Uri, itemId: String) {
+        runCatching {
+            val bitmap = context.contentResolver.loadThumbnail(uri, android.util.Size(256, 256), null)
+            thumbnailFile(itemId).outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, it) }
+        }
+    }
+
     /** Copies a shared/picked content URI into the outbox so it survives the share grant. */
     fun copyToOutbox(uri: Uri): Copied {
         val resolver = context.contentResolver

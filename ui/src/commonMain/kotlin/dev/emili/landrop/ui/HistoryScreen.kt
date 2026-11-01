@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -51,6 +52,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
+import coil3.compose.AsyncImage
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,8 +70,17 @@ import dev.emili.landrop.core.db.Direction
 import dev.emili.landrop.core.db.ItemEntity
 import dev.emili.landrop.core.formatSize
 
+/** A platform-specific entry in an item's menu ("Show in folder", "Share…"). */
+class ItemAction(val label: String, val icon: ImageVector, val run: () -> Unit)
+
 /** What the user can do with history items; each platform implements copy/open its own way. */
 interface HistoryActions {
+    /** Desktop: Enter sends, Shift+Enter is a newline. Phone keyboards keep Enter as newline. */
+    val enterSends: Boolean get() = false
+    /** Extra menu entries for [item]. */
+    fun extraActions(item: ItemEntity): List<ItemAction> = emptyList()
+    /** Something Coil can load (File, Uri) to show as a thumbnail, or null for the kind icon. */
+    fun thumbnail(item: ItemEntity): Any? = null
     fun send(text: String)
     fun sendClipboard()
     /** Null hides the attach button (desktop also accepts drag and drop). */
@@ -155,7 +174,12 @@ private fun Composer(actions: HistoryActions, targetName: String) {
                 onValueChange = { text = it },
                 placeholder = { Text("Send to $targetName") },
                 maxLines = 5,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).onPreviewKeyEvent { e ->
+                    if (actions.enterSends && e.type == KeyEventType.KeyDown && e.key == Key.Enter && !e.isShiftPressed) {
+                        if (text.isNotBlank()) { actions.send(text); text = "" }
+                        true
+                    } else false
+                },
             )
             IconButton(
                 onClick = { actions.send(text); text = "" },
@@ -170,7 +194,15 @@ private fun ItemRow(item: ItemEntity, actions: HistoryActions) {
     var menu by remember { mutableStateOf(false) }
     ElevatedCard(Modifier.fillMaxWidth().clickable { actions.open(item) }) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.Top) {
-            Icon(item.icon(), null, Modifier.padding(top = 2.dp).size(22.dp), tint = MaterialTheme.colorScheme.primary)
+            val thumb = remember(item.id, item.localPath) { if (item.mime?.startsWith("image/") == true) actions.thumbnail(item) else null }
+            if (thumb != null) {
+                AsyncImage(
+                    model = thumb, contentDescription = null, contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(56.dp).clip(RoundedCornerShape(8.dp)),
+                )
+            } else {
+                Icon(item.icon(), null, Modifier.padding(top = 2.dp).size(22.dp), tint = MaterialTheme.colorScheme.primary)
+            }
             Spacer(Modifier.size(12.dp))
             Column(Modifier.weight(1f)) {
                 when (item.kind) {
@@ -205,6 +237,13 @@ private fun ItemRow(item: ItemEntity, actions: HistoryActions) {
                             text = { Text("Open") },
                             leadingIcon = { Icon(Icons.Default.OpenInNew, null) },
                             onClick = { menu = false; actions.open(item) },
+                        )
+                    }
+                    actions.extraActions(item).forEach { action ->
+                        DropdownMenuItem(
+                            text = { Text(action.label) },
+                            leadingIcon = { Icon(action.icon, null) },
+                            onClick = { menu = false; action.run() },
                         )
                     }
                     DropdownMenuItem(

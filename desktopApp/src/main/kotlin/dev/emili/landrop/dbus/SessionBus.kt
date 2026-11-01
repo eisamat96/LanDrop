@@ -73,12 +73,40 @@ class SessionBus private constructor(private val conn: DBusConnection) : AutoClo
         }.onFailure { log.i { "No tray host yet (locked screen or extension not loaded); will register when it appears" } }
     }
 
-    fun notify(summary: String, body: String) {
+    private val notificationActions = java.util.concurrent.ConcurrentHashMap<Long, Map<String, () -> Unit>>()
+    @Volatile private var listening = false
+
+    /**
+     * Shows a desktop notification. [onClick] runs when the notification itself is clicked;
+     * [buttons] are extra actions (label → action).
+     */
+    fun notify(summary: String, body: String, onClick: (() -> Unit)? = null, buttons: Map<String, () -> Unit> = emptyMap()) {
         runCatching {
-            conn.getRemoteObject("org.freedesktop.Notifications", "/org/freedesktop/Notifications", Notifications::class.java)
-                .Notify("LanDrop", UInt32(0), "send-to-symbolic", summary, body, emptyList(), mapOf("desktop-entry" to Variant("landrop")), -1)
+            if (!listening) {
+                listening = true
+                conn.addSigHandler(Notifications.ActionInvoked::class.java) { signal ->
+                    notificationActions.remove(signal.id.toLong())?.get(signal.actionKey)?.invoke()
+                }
+            }
+            val keyed = buildMap {
+                onClick?.let { put("default", it) }
+                buttons.entries.forEachIndexed { i, (_, run) -> put("a$i", run) }
+            }
+            val actions = buildList {
+                if (onClick != null) { add("default"); add("Open") }
+                buttons.keys.forEachIndexed { i, label -> add("a$i"); add(label) }
+            }
+            val id = conn.getRemoteObject("org.freedesktop.Notifications", "/org/freedesktop/Notifications", Notifications::class.java)
+                .Notify("LanDrop", UInt32(0), "send-to-symbolic", summary, body, actions, mapOf("desktop-entry" to Variant("landrop")), -1)
+            if (keyed.isNotEmpty()) notificationActions[id.toLong()] = keyed
         }.onFailure { log.w(it) { "Notification failed" } }
     }
+
+    /** Opens the file manager with [file] selected. False if no file manager answers. */
+    fun showInFolder(file: java.io.File): Boolean = runCatching {
+        conn.getRemoteObject("org.freedesktop.FileManager1", "/org/freedesktop/FileManager1", FileManager1::class.java)
+            .ShowItems(listOf(file.toURI().toString()), "")
+    }.isSuccess
 
     override fun close() = runCatching { conn.close() }.let { }
 }

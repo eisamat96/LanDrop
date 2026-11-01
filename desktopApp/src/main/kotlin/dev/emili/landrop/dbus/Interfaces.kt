@@ -5,6 +5,7 @@ package dev.emili.landrop.dbus
 import org.freedesktop.dbus.DBusPath
 import org.freedesktop.dbus.Struct
 import org.freedesktop.dbus.Tuple
+import org.freedesktop.dbus.messages.DBusSignal
 import org.freedesktop.dbus.annotations.DBusBoundProperty
 import org.freedesktop.dbus.annotations.DBusInterfaceName
 import org.freedesktop.dbus.annotations.Position
@@ -90,6 +91,16 @@ interface Notifications : DBusInterface {
         appName: String, replacesId: UInt32, appIcon: String, summary: String, body: String,
         actions: List<String>, hints: Map<String, Variant<*>>, expireTimeout: Int,
     ): UInt32
+
+    /** Emitted when the user clicks a notification ("default") or one of its action buttons. */
+    class ActionInvoked(path: String, @JvmField val id: UInt32, @JvmField val actionKey: String) : DBusSignal(path, id, actionKey)
+}
+
+/** Nautilus (and other file managers): open the folder with the file selected. */
+@DBusInterfaceName("org.freedesktop.FileManager1")
+@JvmSuppressWildcards
+interface FileManager1 : DBusInterface {
+    fun ShowItems(uris: List<String>, startupId: String)
 }
 
 /** Single-instance hook and CLI: a second `landrop` process forwards its request to the running one. */

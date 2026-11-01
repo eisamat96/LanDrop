@@ -27,6 +27,7 @@ kotlin {
             api(libs.compose.material.icons)
             implementation(libs.coroutines.core)
             implementation(libs.datetime)
+            implementation(libs.coil.compose)
         }
     }
 }
