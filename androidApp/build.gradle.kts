@@ -11,8 +11,8 @@ android {
         applicationId = "dev.emili.landrop"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.compileSdk.get().toInt()
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = 4
+        versionName = "0.4.0"
         // Real phone (arm64) + emulator (x86_64); the native SQLite lib is per ABI
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }

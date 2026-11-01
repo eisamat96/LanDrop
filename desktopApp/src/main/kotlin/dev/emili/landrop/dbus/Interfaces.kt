@@ -110,6 +110,8 @@ interface LanDropControl : DBusInterface {
     fun Show()
     fun SendText(text: String)
     fun SendFiles(paths: List<String>)
+    /** Sends whatever is on the clipboard (text, link or copied files) and shows a notification. */
+    fun SendClipboard()
     /** Starts a pairing window (5 min, single use) and returns the landrop://pair link. */
     fun PairingLink(): String
 }

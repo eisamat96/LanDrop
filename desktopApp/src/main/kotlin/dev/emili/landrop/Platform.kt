@@ -25,12 +25,14 @@ object Clipboard {
         val uris = if (wayland) run("wl-paste", "--no-newline", "--type", "text/uri-list") else null
         if (uris != null) {
             return uris.lines().map { it.trim() }.filter { it.startsWith("file://") }
-                .mapNotNull { runCatching { File(java.net.URI(it)) }.getOrNull() }.filter { it.isFile }
+                // Proper URIs are %-encoded; some apps put raw paths (spaces etc.) after file://
+                .map { runCatching { File(java.net.URI(it)) }.getOrElse { _ -> File(it.removePrefix("file://")) } }
+                .filter { it.exists() }
         }
         @Suppress("UNCHECKED_CAST")
         return runCatching {
             Toolkit.getDefaultToolkit().systemClipboard.getData(DataFlavor.javaFileListFlavor) as List<File>
-        }.getOrDefault(emptyList()).filter { it.isFile }
+        }.getOrDefault(emptyList()).filter { it.exists() }
     }
 
     fun write(text: String) {

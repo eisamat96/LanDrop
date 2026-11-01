@@ -38,6 +38,7 @@ class DesktopApp(
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val identity = Identity.loadOrCreate(dataDir)
     val db: LanDropDatabase = createDatabase(File(dataDir, "landrop.db"))
+    private val zips = File(dataDir, "zips").apply { mkdirs() }
     val pairing = PairingManager()
     private val settings = Settings(File(dataDir, "settings.properties"))
     val defaultName: String = runCatching { InetAddress.getLocalHost().hostName }.getOrDefault("Desktop").substringBefore('.')
@@ -57,9 +58,13 @@ class DesktopApp(
     fun start() {
         server = startServer(identity, port, ServerContext({ name.value }, db, pairing, inbox, onReceived = ::onReceived, transfers = transfers))
         mdns.start()
+        NautilusScript.install()
+        // Delete a sent folder's zip as soon as the phone acks it (the waiting count drops)
+        scope.launch { db.items().observeDeliverableOut().collect { runCatching { cleanZips() } } }
         scope.launch {
             while (true) {
                 if (autoClean.value) runCatching { db.items().autoClean(System.currentTimeMillis()) }
+                runCatching { cleanZips() }
                 delay(6 * 60 * 60 * 1000L)
             }
         }
@@ -145,20 +150,65 @@ class DesktopApp(
         }
     }
 
-    fun sendFiles(files: List<File>) {
-        val regular = files.filter { it.isFile }
-        if (regular.size < files.size) flash("Folders can't be sent; zip them first")
-        scope.launch {
-            val target = targetName()
-            regular.forEach { f ->
-                db.items().insert(
-                    ItemEntity(
-                        UUID.randomUUID().toString(), System.currentTimeMillis(), Direction.OUT, Kind.FILE, target,
-                        fileName = f.name, mime = URLConnection.guessContentTypeFromName(f.name) ?: "application/octet-stream",
-                        size = f.length(), localPath = f.absolutePath,
-                    ),
+    /** Folders are zipped into the data dir (`zips/<item id>.zip`, removed once delivered). Returns how many were queued. */
+    suspend fun queueFiles(files: List<File>): Int {
+        val target = targetName()
+        var queued = 0
+        files.forEach { f ->
+            val id = UUID.randomUUID().toString()
+            val item = when {
+                f.isFile -> ItemEntity(
+                    id, System.currentTimeMillis(), Direction.OUT, Kind.FILE, target,
+                    fileName = f.name, mime = URLConnection.guessContentTypeFromName(f.name) ?: "application/octet-stream",
+                    size = f.length(), localPath = f.absolutePath,
                 )
+                f.isDirectory -> {
+                    flash("Zipping ${f.name}…")
+                    val zip = File(zips, "$id.zip")
+                    try {
+                        zipFolder(f, zip)
+                    } catch (e: Exception) {
+                        zip.delete()
+                        flash("Couldn't zip ${f.name}: ${e.message}")
+                        return@forEach
+                    }
+                    ItemEntity(
+                        id, System.currentTimeMillis(), Direction.OUT, Kind.FILE, target,
+                        fileName = "${f.name}.zip", mime = "application/zip", size = zip.length(), localPath = zip.absolutePath,
+                    )
+                }
+                else -> return@forEach
             }
+            db.items().insert(item)
+            queued++
+        }
+        return queued
+    }
+
+    fun sendFiles(files: List<File>) { scope.launch { queueFiles(files) } }
+
+    /** Zips of sent folders are only needed until the phone has them. */
+    private suspend fun cleanZips() {
+        zips.listFiles()?.forEach { z ->
+            val item = db.items().get(z.nameWithoutExtension)
+            if (item == null || item.delivered) z.delete()
+        }
+    }
+
+    /** Super+Shift+V / `landrop --send-clipboard`: no window involved, so the result is a notification. */
+    fun sendClipboardWithNotice() {
+        scope.launch {
+            val phone = targetName()
+            val files = Clipboard.readFiles()
+            val body = if (files.isNotEmpty()) {
+                val n = queueFiles(files)
+                if (n == 1) files.first().name else "$n items"
+            } else {
+                val text = Clipboard.readText()?.trim()
+                if (text.isNullOrEmpty()) null else { send(text); text.take(120) }
+            }
+            if (body == null) bus?.notify("Clipboard is empty", "Copy text, a link or files first")
+            else bus?.notify("Sent to $phone", body, onClick = ::show)
         }
     }
 
@@ -178,6 +228,10 @@ class DesktopApp(
         }
     }
 
+    override val attachFolder: (() -> Unit) = {
+        scope.launch { pickFolder()?.let { sendFiles(listOf(it)) } }
+    }
+
     override fun open(item: ItemEntity) {
         when (item.kind) {
             Kind.TEXT -> copy(item)
@@ -191,14 +245,21 @@ class DesktopApp(
         scope.launch { Clipboard.write(text); flash("Copied") }
     }
 
-    override fun delete(item: ItemEntity) { scope.launch { db.items().delete(item.id) } }
+    override fun delete(item: ItemEntity) { scope.launch { db.items().delete(item.id); cleanZips() } }
 
-    override fun clearAll() { scope.launch { db.items().deleteAll() } }
+    override fun clearAll() { scope.launch { db.items().deleteAll(); cleanZips() } }
 
     fun unpair(peer: PeerEntity) { scope.launch { db.peers().delete(peer) } }
 }
 
 /** GTK-native file chooser via the desktop portal would need more D-Bus; zenity/AWT is enough here. */
+private fun pickFolder(): File? = runCatching {
+    val p = ProcessBuilder("zenity", "--file-selection", "--directory", "--title=Send a folder to the phone")
+        .redirectError(ProcessBuilder.Redirect.DISCARD).start()
+    val out = p.inputStream.readBytes().decodeToString().trim()
+    if (p.waitFor() == 0 && out.isNotEmpty()) File(out) else null
+}.getOrNull()
+
 private fun pickFiles(): List<File> {
     val zenity = runCatching {
         val p = ProcessBuilder("zenity", "--file-selection", "--multiple", "--separator=\n", "--title=Send to phone")

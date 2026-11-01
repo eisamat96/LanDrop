@@ -41,6 +41,18 @@ object Outgoing {
         return n
     }
 
+    /** Zips the picked folder into the outbox and queues it. */
+    suspend fun folder(app: LanDropApp, treeUri: Uri): Boolean {
+        val zipped = runCatching { app.files.zipTreeToOutbox(treeUri) }.getOrNull() ?: return false
+        app.db.items().insert(
+            ItemEntity(
+                UUID.randomUUID().toString(), System.currentTimeMillis(), Direction.OUT, Kind.FILE, target(app),
+                fileName = zipped.name, mime = zipped.mime, size = zipped.size, localPath = zipped.path,
+            ),
+        )
+        return true
+    }
+
     private suspend fun target(app: LanDropApp) = app.engine.desktop()?.name ?: "desktop"
 }
 

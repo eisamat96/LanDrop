@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MoreVert
@@ -108,6 +109,8 @@ interface HistoryActions {
     fun sendClipboard()
     /** Null hides the attach button (desktop also accepts drag and drop). */
     val attach: (() -> Unit)?
+    /** Picks a folder to send zipped; non-null turns the attach button into a Files / Folder menu. */
+    val attachFolder: (() -> Unit)? get() = null
     /** Text: copy. Link: open in browser. File: open with the default app. */
     fun open(item: ItemEntity)
     fun copy(item: ItemEntity)
@@ -325,8 +328,24 @@ private fun Composer(actions: HistoryActions, targetName: String) {
             ) {
                 val buttonRow = Modifier.padding(vertical = 4.dp)
                 actions.attach?.let { attach ->
-                    IconButton(onClick = attach, shapes = IconButtonDefaults.shapes(), modifier = buttonRow) {
-                        Icon(Icons.Default.AttachFile, "Send files")
+                    val folder = actions.attachFolder
+                    var menu by remember { mutableStateOf(false) }
+                    Box(buttonRow) {
+                        IconButton(onClick = { if (folder == null) attach() else menu = true }, shapes = IconButtonDefaults.shapes()) {
+                            Icon(Icons.Default.AttachFile, "Send files")
+                        }
+                        if (folder != null) {
+                            GroupedMenu(
+                                expanded = menu,
+                                onDismiss = { menu = false },
+                                groups = listOf(
+                                    listOf(
+                                        MenuEntry("Files…", Icons.AutoMirrored.Filled.InsertDriveFile, run = attach),
+                                        MenuEntry("Folder (as .zip)…", Icons.Default.Folder, run = folder),
+                                    ),
+                                ),
+                            )
+                        }
                     }
                 }
                 IconButton(onClick = actions::sendClipboard, shapes = IconButtonDefaults.shapes(), modifier = buttonRow) {

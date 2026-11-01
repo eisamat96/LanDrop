@@ -28,6 +28,7 @@ class ShareActivity : ComponentActivity() {
                 if (text.isNullOrBlank()) 0 else { Outgoing.text(app, text); 1 }
             }
             if (queued > 0) {
+                ShareShortcut.used(app)
                 Sync.now(app, manual = true)
                 Toast.makeText(app, "Sending to ${desktop.name}…", Toast.LENGTH_SHORT).show()
             } else {

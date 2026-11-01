@@ -97,7 +97,8 @@ fun inboxDir(): File {
 
 private const val USAGE = """Usage: landrop [--hidden]
        landrop --send <text>          queue text for the phone
-       landrop --send-file <file>...  queue files for the phone
+       landrop --send-file <path>...  queue files or folders (zipped) for the phone
+       landrop --send-clipboard       queue the clipboard (text, link or copied files); bind it to a shortcut
        landrop --pair-link            print a one-time pairing link (for phones that can't scan)"""
 
 fun main(args: Array<String>) {
@@ -108,6 +109,7 @@ fun main(args: Array<String>) {
         override fun Show() = app.show()
         override fun SendText(text: String) = app.send(text)
         override fun SendFiles(paths: List<String>) = app.sendFiles(paths.map(::File))
+        override fun SendClipboard() = app.sendClipboardWithNotice()
         override fun PairingLink(): String = app.pairingLink(app.pairing.start()).toUri()
         override fun getObjectPath() = SessionBus.CONTROL_PATH
     }
@@ -134,7 +136,7 @@ fun main(args: Array<String>) {
         onActivate = app::show,
         actions = listOf(
             TrayAction("Open LanDrop") { app.show() },
-            TrayAction("Send clipboard to phone") { app.sendClipboard() },
+            TrayAction("Send clipboard to phone") { app.sendClipboardWithNotice() },
             TrayAction("Pair a phone…") { app.show(); app.pairingOpen.value = true },
             null,
             TrayAction("Quit") { app.quitRequested.value = true },
@@ -186,6 +188,7 @@ private fun runCommand(control: LanDropControl, command: String?, args: Array<St
         null -> return false
         "--send" -> control.SendText(rest.joinToString(" ").ifBlank { System.`in`.readBytes().decodeToString() })
         "--send-file" -> control.SendFiles(rest.map { File(it).absolutePath })
+        "--send-clipboard" -> control.SendClipboard()
         "--pair-link" -> println(control.PairingLink())
         else -> { System.err.println(USAGE); exitProcess(2) }
     }
@@ -217,17 +220,11 @@ private fun DesktopScreen(app: DesktopApp) {
             override fun onEnded(event: DragAndDropEvent) { dragging = false }
             override fun onDrop(event: DragAndDropEvent): Boolean {
                 dragging = false
-                val t = event.awtTransferable
-                if (t.isDataFlavorSupported(DataFlavor.javaFileListFlavor)) {
-                    @Suppress("UNCHECKED_CAST")
-                    app.sendFiles(t.getTransferData(DataFlavor.javaFileListFlavor) as List<File>)
-                    return true
+                return when (val d = dropped(event.awtTransferable)) {
+                    is Dropped.Files -> { app.sendFiles(d.files); true }
+                    is Dropped.Text -> { app.send(d.text); true }
+                    Dropped.Nothing -> false
                 }
-                if (t.isDataFlavorSupported(DataFlavor.stringFlavor)) {
-                    app.send(t.getTransferData(DataFlavor.stringFlavor) as String)
-                    return true
-                }
-                return false
             }
         }
     }

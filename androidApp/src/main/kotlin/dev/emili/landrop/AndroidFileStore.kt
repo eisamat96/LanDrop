@@ -4,6 +4,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.os.Environment
+import android.provider.DocumentsContract
+import android.provider.DocumentsContract.Document
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import dev.emili.landrop.core.sanitizeFileName
@@ -11,6 +13,9 @@ import dev.emili.landrop.core.sync.FileStore
 import dev.emili.landrop.core.sync.IncomingFile
 import java.io.File
 import java.util.UUID
+import java.util.zip.Deflater
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 /** Outgoing files: private cache copies (share grants expire). Incoming: Downloads/LanDrop via MediaStore. */
 class AndroidFileStore(private val context: Context) : FileStore {
@@ -57,6 +62,40 @@ class AndroidFileStore(private val context: Context) : FileStore {
     }
 
     fun clearThumbnails() { thumbs.listFiles()?.forEach { it.delete() } }
+
+    /** Zips a folder picked with OpenDocumentTree into the outbox as "<folder>.zip". */
+    fun zipTreeToOutbox(treeUri: Uri): Copied {
+        val resolver = context.contentResolver
+        val rootId = DocumentsContract.getTreeDocumentId(treeUri)
+        var rootName = "folder"
+        resolver.query(DocumentsContract.buildDocumentUriUsingTree(treeUri, rootId), arrayOf(Document.COLUMN_DISPLAY_NAME), null, null, null)
+            ?.use { c -> if (c.moveToFirst()) rootName = c.getString(0) }
+        val target = File(outbox, UUID.randomUUID().toString())
+        ZipOutputStream(target.outputStream().buffered()).use { zip ->
+            zip.setLevel(Deflater.BEST_SPEED)
+            addTree(treeUri, rootId, sanitizeFileName(rootName), zip)
+        }
+        return Copied(target.absolutePath, sanitizeFileName("$rootName.zip"), target.length(), "application/zip")
+    }
+
+    private fun addTree(tree: Uri, parentId: String, prefix: String, zip: ZipOutputStream) {
+        val resolver = context.contentResolver
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentId)
+        val columns = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE)
+        resolver.query(children, columns, null, null, null)?.use { c ->
+            while (c.moveToNext()) {
+                val id = c.getString(0)
+                val name = sanitizeFileName(c.getString(1))
+                if (c.getString(2) == Document.MIME_TYPE_DIR) {
+                    addTree(tree, id, "$prefix/$name", zip)
+                } else {
+                    zip.putNextEntry(ZipEntry("$prefix/$name"))
+                    resolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(tree, id))?.use { it.copyTo(zip, 64 * 1024) }
+                    zip.closeEntry()
+                }
+            }
+        }
+    }
 
     /** Copies a shared/picked content URI into the outbox so it survives the share grant. */
     fun copyToOutbox(uri: Uri): Copied {

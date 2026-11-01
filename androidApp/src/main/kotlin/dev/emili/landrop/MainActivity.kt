@@ -84,6 +84,7 @@ import dev.emili.landrop.ui.formatTime
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     /** A pairing link that arrived as a landrop:// deep link. */
@@ -184,6 +185,14 @@ class MainActivity : ComponentActivity() {
                 dismissButton = { TextButton(onClick = { incomingLink.value = null }) { Text("Cancel") } },
             )
         }
+        LaunchedEffect(desktopName) { ShareShortcut.update(app, desktopName) }
+        val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+            if (tree != null) lifecycleScope.launch {
+                Toast.makeText(context, "Zipping folder…", Toast.LENGTH_SHORT).show()
+                val ok = withContext(kotlinx.coroutines.Dispatchers.IO) { Outgoing.folder(app, tree) }
+                if (ok) Sync.now(app, manual = true) else Toast.makeText(context, "Couldn't read that folder", Toast.LENGTH_LONG).show()
+            }
+        }
         val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
             if (uris.isNotEmpty()) lifecycleScope.launch { Outgoing.uris(app, uris); Sync.now(app, manual = true) }
         }
@@ -201,6 +210,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 override val attach: (() -> Unit) = { pick.launch(arrayOf("*/*")) }
+                override val attachFolder: (() -> Unit) = { pickFolder.launch(null) }
                 override fun open(item: ItemEntity) = openItem(context, item)
                 override fun copy(item: ItemEntity) = copyToClipboard(context, item.text.orEmpty())
                 override fun delete(item: ItemEntity) {
@@ -279,6 +289,7 @@ class MainActivity : ComponentActivity() {
         }
 
         LaunchedEffect(deepLink) { deepLink?.let { incomingLink.value = null; pair(it) } }
+        LaunchedEffect(Unit) { ShareShortcut.update(this@MainActivity, null) } // unpaired: no share shortcut
 
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surfaceContainerLowest) {
             Column(
