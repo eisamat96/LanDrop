@@ -17,7 +17,12 @@ enum class Kind { TEXT, LINK, FILE }
 data class PingResponse(val name: String, val version: Int = Protocol.VERSION)
 
 @Serializable
-data class PairRequest(val code: String, val deviceName: String)
+data class PairRequest(
+    val code: String,
+    val deviceName: String,
+    /** Stable per-install id: pairing again replaces the old entry instead of adding a duplicate. */
+    val deviceId: String? = null,
+)
 
 @Serializable
 data class PairResponse(val token: String, val desktopName: String)

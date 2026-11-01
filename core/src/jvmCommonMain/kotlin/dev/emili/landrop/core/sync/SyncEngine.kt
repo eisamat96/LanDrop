@@ -18,6 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.io.InputStream
 import java.io.OutputStream
 
@@ -63,14 +64,14 @@ class SyncEngine(
     suspend fun desktop(): PeerEntity? = db.peers().all().firstOrNull { it.id == DESKTOP_ID }
 
     /** Pairs with the desktop in [link], replacing any previous pairing. Returns the desktop name. */
-    suspend fun pair(link: PairingLink, deviceName: String): String = withContext(Dispatchers.IO) {
+    suspend fun pair(link: PairingLink, deviceName: String, deviceId: String? = null): String = withContext(Dispatchers.IO) {
         clientFactory(link.fingerprint).use { client ->
             val api = LanDropApi(client, token = null)
             var last: Exception? = null
             for (host in link.hosts) {
                 val base = "https://${hostPort(host, link.port)}"
                 try {
-                    val response = api.pair(base, PairRequest(link.code, deviceName))
+                    val response = api.pair(base, PairRequest(link.code, deviceName, deviceId))
                     db.peers().upsert(
                         PeerEntity(
                             id = DESKTOP_ID, name = response.desktopName, fingerprint = link.fingerprint,
@@ -92,8 +93,18 @@ class SyncEngine(
         }
     }
 
-    suspend fun unpair() {
-        desktop()?.let { db.peers().delete(it) }
+    /** Forgets the desktop; also tells it to drop this phone when it's reachable (best effort, short timeout). */
+    suspend fun unpair() = withContext(Dispatchers.IO) {
+        val peer = desktop() ?: return@withContext
+        runCatching {
+            withTimeout(4000) {
+                clientFactory(peer.fingerprint).use { client ->
+                    val api = LanDropApi(client, peer.token)
+                    findDesktop(api, peer)?.let { api.unpair(it) }
+                }
+            }
+        }
+        db.peers().delete(peer)
     }
 
     suspend fun syncNow(): SyncResult = mutex.withLock {

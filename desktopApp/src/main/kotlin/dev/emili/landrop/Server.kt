@@ -82,10 +82,19 @@ fun Application.landropModule(ctx: ServerContext) {
             }
             val token = randomToken()
             val name = request.deviceName.take(64).ifBlank { "Phone" }
-            ctx.db.peers().upsert(PeerEntity(id = UUID.randomUUID().toString(), name = name, token = sha256Hex(token), pairedAt = ctx.now()))
+            // Same install pairing again: replace its entry (new token) instead of adding a duplicate
+            val id = request.deviceId?.takeIf { runCatching { UUID.fromString(it) }.isSuccess } ?: UUID.randomUUID().toString()
+            ctx.db.peers().upsert(PeerEntity(id = id, name = name, token = sha256Hex(token), pairedAt = ctx.now()))
             log.i { "Paired with $name" }
             ctx.pairing.notifyPaired(name)
             call.respond(PairResponse(token, ctx.desktopName))
+        }
+        post("/unpair") {
+            call.withPeer(ctx) { peer ->
+                ctx.db.peers().delete(peer)
+                log.i { "${peer.name} unpaired itself" }
+                call.respond(HttpStatusCode.NoContent)
+            }
         }
         get("/ping") {
             call.withPeer(ctx) { call.respond(PingResponse(ctx.desktopName)) }

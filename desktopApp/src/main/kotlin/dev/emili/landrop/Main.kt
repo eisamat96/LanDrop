@@ -14,12 +14,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -63,7 +65,7 @@ import kotlin.system.exitProcess
 fun dataDir(): File {
     val base = System.getenv("XDG_DATA_HOME")?.takeIf { it.isNotBlank() }
         ?: (System.getProperty("user.home") + "/.local/share")
-    return File(base, "landrop")
+    return File(base, "landrop" + (SessionBus.PROFILE?.let { "-$it" } ?: ""))
 }
 
 /** `~/Downloads/LanDrop` (XDG download dir; the Spanish locale calls it ~/Descargas). */
@@ -135,9 +137,19 @@ fun main(args: Array<String>) {
         Window(
             onCloseRequest = { if (trayShown) app.windowVisible.value = false else app.quitRequested.value = true },
             visible = visible,
-            title = "LanDrop",
+            title = "LanDrop" + (SessionBus.PROFILE?.let { " ($it)" } ?: ""),
             state = rememberWindowState(size = DpSize(560.dp, 760.dp)),
         ) {
+            LaunchedEffect(Unit) {
+                debugScreenshots(window) { action ->
+                    when (action) {
+                        "pair" -> app.pairingOpen.value = true
+                        "devices" -> app.devicesOpen.value = true
+                        "show" -> app.show()
+                        "hide" -> app.windowVisible.value = false
+                    }
+                }
+            }
             LanDropTheme { DesktopScreen(app) }
         }
     }
@@ -163,7 +175,7 @@ private fun DesktopScreen(app: DesktopApp) {
     val peers by app.db.peers().observeAll().collectAsState(emptyList())
     val message by app.message.collectAsState()
     val pairingOpen by app.pairingOpen.collectAsState()
-    var devicesOpen by remember { mutableStateOf(false) }
+    val devicesOpen by app.devicesOpen.collectAsState()
     var dragging by remember { mutableStateOf(false) }
 
     val waiting = items.count { it.direction == Direction.OUT && !it.delivered }
@@ -203,7 +215,7 @@ private fun DesktopScreen(app: DesktopApp) {
             banner = banner,
             topActions = {
                 IconButton(onClick = { app.pairingOpen.value = true }) { Icon(Icons.Default.QrCode2, "Pair a phone") }
-                IconButton(onClick = { devicesOpen = true }) { Icon(Icons.Default.PhoneAndroid, "Devices and settings") }
+                IconButton(onClick = { app.devicesOpen.value = true }) { Icon(Icons.Default.PhoneAndroid, "Devices and settings") }
             },
         )
         if (dragging) {
@@ -216,7 +228,7 @@ private fun DesktopScreen(app: DesktopApp) {
     }
 
     if (pairingOpen) PairingDialog(app) { app.pairingOpen.value = false }
-    if (devicesOpen) DevicesDialog(app, peers) { devicesOpen = false }
+    if (devicesOpen) DevicesDialog(app, peers) { app.devicesOpen.value = false }
 }
 
 @Composable
@@ -237,9 +249,15 @@ private fun PairingDialog(app: DesktopApp, onDismiss: () -> Unit) {
                     else -> {
                         Text("In LanDrop on the phone, tap \"Scan QR\". The code works once, for 5 minutes.")
                         Image(qr, "Pairing QR code", Modifier.size(280.dp))
-                        SelectionContainer {
-                            Text(link.toUri(), style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
+                        var copied by remember { mutableStateOf(false) }
+                        OutlinedButton(onClick = { Clipboard.write(link.toUri()); copied = true }) {
+                            Icon(Icons.Default.ContentCopy, null, Modifier.size(18.dp))
+                            Text(if (copied) "  Copied" else "  Copy link", style = MaterialTheme.typography.labelLarge)
                         }
+                        Text(
+                            "For a phone that can't scan: paste the link in LanDrop's pairing screen.",
+                            style = MaterialTheme.typography.labelSmall,
+                        )
                     }
                 }
             }

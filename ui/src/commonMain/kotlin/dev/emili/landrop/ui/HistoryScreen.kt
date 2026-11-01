@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
@@ -42,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -81,6 +83,14 @@ fun HistoryScreen(
     topActions: @Composable RowScope.() -> Unit = {},
 ) {
     var confirmClear by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    // Newest is on top: follow it when something arrives or is sent, unless the user scrolled far down to read
+    val newest = items.firstOrNull()
+    LaunchedEffect(newest?.id) {
+        if (newest != null && (listState.firstVisibleItemIndex <= 3 || newest.direction == Direction.OUT)) {
+            listState.animateScrollToItem(0)
+        }
+    }
     Scaffold(
         modifier = modifier,
         topBar = {
@@ -112,6 +122,7 @@ fun HistoryScreen(
                 }
             } else {
                 LazyColumn(
+                    state = listState,
                     contentPadding = PaddingValues(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxSize(),

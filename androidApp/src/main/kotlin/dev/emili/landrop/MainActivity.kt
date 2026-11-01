@@ -182,7 +182,7 @@ class MainActivity : ComponentActivity() {
             error = null
             scope.launch {
                 try {
-                    val name = app.engine.pair(link, app.deviceName)
+                    val name = app.engine.pair(link, app.deviceName, app.deviceId)
                     Toast.makeText(this@MainActivity, "Paired with $name", Toast.LENGTH_SHORT).show()
                     Sync.now(app)
                 } catch (e: PairingException) {

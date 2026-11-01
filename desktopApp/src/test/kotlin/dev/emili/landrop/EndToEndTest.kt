@@ -83,6 +83,29 @@ class EndToEndTest {
         assertTrue(desktopDb.peers().all().single().token != phone.desktop()!!.token)
     }
 
+    @Test fun rePairingSameInstallReplacesIt() = runBlocking {
+        val id = UUID.randomUUID().toString()
+        phone.pair(link(), "Pixel", id)
+        phone.pair(link(), "Pixel", id)
+        assertEquals(1, desktopDb.peers().all().size)
+        assertIs<SyncResult.Done>(phone.syncNow(), "the newest token works")
+        Unit
+    }
+
+    @Test fun unpairRemovesPhoneOnDesktop() = runBlocking {
+        phone.pair(link(), "Pixel", UUID.randomUUID().toString())
+        phone.unpair()
+        assertTrue(desktopDb.peers().all().isEmpty())
+        assertEquals(null, phone.desktop())
+    }
+
+    @Test fun unpairWorksOffline() = runBlocking {
+        paired()
+        server.stop(0, 0)
+        phone.unpair()
+        assertEquals(null, phone.desktop())
+    }
+
     @Test fun skipsUnreachableHostsWhenPairing() = runBlocking {
         assertEquals("desk", phone.pair(link(hosts = listOf("192.0.2.1", "127.0.0.1")), "Pixel"))
     }

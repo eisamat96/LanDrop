@@ -38,6 +38,11 @@ class LanDropApi(private val client: HttpClient, private val token: String?) {
         setBody(request)
     }.body()
 
+    /** Tells the desktop to forget this phone (its token stops working). */
+    suspend fun unpair(base: String) {
+        client.post("$base/unpair") { auth() }
+    }
+
     suspend fun sendItem(base: String, item: ItemDto) {
         client.post("$base/items") {
             auth()

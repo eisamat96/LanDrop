@@ -38,6 +38,14 @@ class LanDropApp : Application() {
         Sync.schedulePeriodic(this)
     }
 
+    /** Random per-install id sent when pairing, so re-pairing replaces this phone on the desktop. */
+    val deviceId: String by lazy {
+        val prefs = getSharedPreferences("landrop", MODE_PRIVATE)
+        prefs.getString("device_id", null) ?: java.util.UUID.randomUUID().toString().also {
+            prefs.edit().putString("device_id", it).apply()
+        }
+    }
+
     val deviceName: String
         get() = Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME)?.takeIf { it.isNotBlank() } ?: Build.MODEL
 }

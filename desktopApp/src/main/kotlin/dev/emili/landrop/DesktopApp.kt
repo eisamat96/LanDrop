@@ -39,6 +39,7 @@ class DesktopApp(
 
     val windowVisible = MutableStateFlow(true)
     val pairingOpen = MutableStateFlow(false)
+    val devicesOpen = MutableStateFlow(false)
     val message = MutableStateFlow<String?>(null)
     val quitRequested = MutableStateFlow(false)
 

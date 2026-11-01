@@ -19,7 +19,9 @@ data class TrayAction(val label: String, val run: () -> Unit)
 class SessionBus private constructor(private val conn: DBusConnection) : AutoCloseable {
 
     companion object {
-        const val BUS_NAME = "dev.emili.LanDrop"
+        /** `LANDROP_PROFILE=test` runs a separate instance (own bus name, data dir, port) for testing. */
+        val PROFILE: String? = System.getenv("LANDROP_PROFILE")?.filter { it.isLetterOrDigit() }?.takeIf { it.isNotEmpty() }
+        val BUS_NAME = "dev.emili.LanDrop" + (PROFILE?.let { ".$it" } ?: "")
         private const val WATCHER = "org.kde.StatusNotifierWatcher"
         const val CONTROL_PATH = "/dev/emili/LanDrop"
 
@@ -84,7 +86,7 @@ class SessionBus private constructor(private val conn: DBusConnection) : AutoClo
 private class TrayItem(private val onActivate: () -> Unit) : StatusNotifierItem {
     override fun getCategory() = "Communications"
     override fun getId() = "landrop"
-    override fun getTitle() = "LanDrop"
+    override fun getTitle() = "LanDrop" + (SessionBus.PROFILE?.let { " ($it)" } ?: "")
     override fun getStatus() = "Active"
     override fun getWindowId() = 0
     override fun getIconName() = "send-to-symbolic"
