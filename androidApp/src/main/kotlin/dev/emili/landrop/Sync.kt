@@ -52,6 +52,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         }
         app.status.value = SyncStatus.Syncing
         val result = runCatching { app.engine.syncNow() }
+        runCatching { app.runAutoClean() }
         val pending = app.db.items().pendingOut().size
         app.status.value = result.fold(
             onSuccess = {

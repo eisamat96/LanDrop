@@ -56,6 +56,8 @@ class AndroidFileStore(private val context: Context) : FileStore {
         }
     }
 
+    fun clearThumbnails() { thumbs.listFiles()?.forEach { it.delete() } }
+
     /** Copies a shared/picked content URI into the outbox so it survives the share grant. */
     fun copyToOutbox(uri: Uri): Copied {
         val resolver = context.contentResolver

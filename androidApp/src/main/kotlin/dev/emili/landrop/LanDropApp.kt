@@ -1,5 +1,6 @@
 package dev.emili.landrop
 
+import dev.emili.landrop.core.db.autoClean
 import android.app.Application
 import android.content.Context
 import android.os.Build
@@ -34,6 +35,7 @@ class LanDropApp : Application() {
         db = createDatabase(this)
         files = AndroidFileStore(this)
         engine = SyncEngine(db, files, discover = { peer -> NsdDiscovery.find(this, peer.fingerprint) })
+        loadSettings()
         Notifications.createChannels(this)
         Sync.schedulePeriodic(this)
     }
@@ -44,6 +46,23 @@ class LanDropApp : Application() {
         prefs.getString("device_id", null) ?: java.util.UUID.randomUUID().toString().also {
             prefs.edit().putString("device_id", it).apply()
         }
+    }
+
+    private val prefs by lazy { getSharedPreferences("landrop", MODE_PRIVATE) }
+
+    /** Remove history older than 30 days (checked after each sync). */
+    val autoClean = kotlinx.coroutines.flow.MutableStateFlow(false)
+
+    fun loadSettings() { autoClean.value = prefs.getBoolean("auto_clean", false) }
+
+    fun setAutoClean(on: Boolean) {
+        autoClean.value = on
+        prefs.edit().putBoolean("auto_clean", on).apply()
+    }
+
+    suspend fun runAutoClean() {
+        if (!autoClean.value) return
+        db.items().autoClean(System.currentTimeMillis()).forEach { files.thumbnailFile(it).delete() }
     }
 
     val deviceName: String

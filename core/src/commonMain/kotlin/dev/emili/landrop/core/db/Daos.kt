@@ -37,6 +37,26 @@ interface ItemDao {
 
     @Query("DELETE FROM items")
     suspend fun deleteAll()
+
+    /** Ids of finished items older than [before]; files still waiting to be sent are kept. */
+    @Query("SELECT id FROM items WHERE created_at < :before AND (direction = 'IN' OR delivered = 1)")
+    suspend fun finishedBefore(before: Long): List<String>
+
+    @Query("DELETE FROM items WHERE id IN (:ids)")
+    suspend fun deleteIds(ids: List<String>)
+}
+
+/** How long history is kept when auto-clean is on. */
+const val AUTO_CLEAN_DAYS = 30
+
+/**
+ * Removes history entries older than [AUTO_CLEAN_DAYS] (only the entries: received files stay where
+ * they were saved). Returns the removed ids so callers can drop per-item caches such as thumbnails.
+ */
+suspend fun ItemDao.autoClean(now: Long): List<String> {
+    val ids = finishedBefore(now - AUTO_CLEAN_DAYS * 24L * 60 * 60 * 1000)
+    ids.chunked(500).forEach { deleteIds(it) }
+    return ids
 }
 
 @Dao

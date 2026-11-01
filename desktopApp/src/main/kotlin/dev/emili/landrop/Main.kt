@@ -325,6 +325,14 @@ private fun DevicesDialog(app: DesktopApp, peers: List<dev.emili.landrop.core.db
                         onCheckedChange = { Autostart.set(it); autostart = Autostart.enabled },
                     )
                 }
+                val autoClean by app.autoClean.collectAsState()
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Auto-clean history")
+                        Text("Removes entries older than ${dev.emili.landrop.core.db.AUTO_CLEAN_DAYS} days; files stay on disk", style = MaterialTheme.typography.labelSmall)
+                    }
+                    Switch(checked = autoClean, onCheckedChange = app::setAutoClean)
+                }
                 Text("Received files: ${app.inbox}", style = MaterialTheme.typography.labelSmall)
                 Text("Port ${app.port} · certificate SHA-256", style = MaterialTheme.typography.labelSmall)
                 SelectionContainer {

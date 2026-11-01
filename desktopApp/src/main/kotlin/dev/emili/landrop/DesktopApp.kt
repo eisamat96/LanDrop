@@ -21,6 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import dev.emili.landrop.core.db.autoClean
 import kotlinx.coroutines.launch
 import java.io.File
 import java.net.InetAddress
@@ -56,6 +57,12 @@ class DesktopApp(
     fun start() {
         server = startServer(identity, port, ServerContext({ name.value }, db, pairing, inbox, onReceived = ::onReceived, transfers = transfers))
         mdns.start()
+        scope.launch {
+            while (true) {
+                if (autoClean.value) runCatching { db.items().autoClean(System.currentTimeMillis()) }
+                delay(6 * 60 * 60 * 1000L)
+            }
+        }
         Logger.i { "Listening on https://0.0.0.0:$port, fingerprint ${identity.fingerprint}" }
     }
 
@@ -67,6 +74,15 @@ class DesktopApp(
     }
 
     fun show() { windowVisible.value = true }
+
+    /** Remove history older than 30 days (checked at start and every 6 h). */
+    val autoClean = MutableStateFlow(settings["auto_clean"] == "true")
+
+    fun setAutoClean(on: Boolean) {
+        autoClean.value = on
+        settings["auto_clean"] = on.toString()
+        if (on) scope.launch { db.items().autoClean(System.currentTimeMillis()) }
+    }
 
     /** Renames this computer; phones pick the new name up on their next sync. */
     fun rename(newName: String) {

@@ -37,6 +37,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -133,7 +137,9 @@ class MainActivity : ComponentActivity() {
                 override fun delete(item: ItemEntity) {
                     lifecycleScope.launch { app.db.items().delete(item.id); app.files.thumbnailFile(item.id).delete() }
                 }
-                override fun clearAll() { lifecycleScope.launch { app.db.items().deleteAll() } }
+                override fun clearAll() {
+                    lifecycleScope.launch { app.db.items().deleteAll(); app.files.clearThumbnails() }
+                }
                 override fun thumbnail(item: ItemEntity): Any? = when {
                     item.direction == Direction.IN -> item.localPath?.toUri()
                     else -> app.files.thumbnailFile(item.id).takeIf { it.exists() }
@@ -159,7 +165,24 @@ class MainActivity : ComponentActivity() {
             transfers = transfers,
             topActions = {
                 IconButton(onClick = { Sync.now(app, manual = true) }) { Icon(Icons.Default.Sync, "Sync now") }
-                IconButton(onClick = { confirmUnpair = true }) { Icon(Icons.Default.LinkOff, "Unpair") }
+                var menu by remember { mutableStateOf(false) }
+                val autoClean by app.autoClean.collectAsState()
+                IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "More") }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Auto-clean history (${dev.emili.landrop.core.db.AUTO_CLEAN_DAYS} days)") },
+                        trailingIcon = { Checkbox(checked = autoClean, onCheckedChange = null) },
+                        onClick = {
+                            app.setAutoClean(!autoClean)
+                            lifecycleScope.launch { app.runAutoClean() }
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Unpair $desktopName") },
+                        leadingIcon = { Icon(Icons.Default.LinkOff, null) },
+                        onClick = { menu = false; confirmUnpair = true },
+                    )
+                }
             },
         )
         if (confirmUnpair) {
