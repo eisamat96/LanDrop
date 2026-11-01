@@ -47,3 +47,10 @@ Launching `landrop` again just shows the window. "Start at login" is in Devices 
 
 `$XDG_DATA_HOME/landrop/`: `identity.p12` (TLS identity; paired phones pin it, don't delete) and
 `landrop.db`. Overrides: `LANDROP_PORT`, `LANDROP_INBOX`.
+
+## Quick sharing
+- **Desktop:** right-click files/folders in Files → Scripts → **Send to phone** (installed automatically by the RPM app);
+  **Super+Shift+V** sends the clipboard (GNOME custom shortcut running `landrop --send-clipboard`);
+  drag files, folders, text or links onto the window. Folders are sent as `<name>.zip`.
+- **Phone:** the paired desktop appears in the top row of the share sheet ("Send to …");
+  the attach button offers Files or a Folder (zipped).
