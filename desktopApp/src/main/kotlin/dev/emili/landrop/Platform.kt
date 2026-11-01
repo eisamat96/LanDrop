@@ -83,3 +83,17 @@ object Autostart {
         )
     }
 }
+
+/**
+ * History, settings and the identity are only for this user: data dir 700, its files 600. SQLite
+ * creates the -wal/-shm files with the database's own permissions, so they follow.
+ */
+fun makePrivate(dir: File) {
+    runCatching {
+        dir.mkdirs()
+        java.nio.file.Files.setPosixFilePermissions(dir.toPath(), java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"))
+        dir.listFiles()?.filter { it.isFile }?.forEach {
+            java.nio.file.Files.setPosixFilePermissions(it.toPath(), java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"))
+        }
+    }
+}

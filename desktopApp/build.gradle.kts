@@ -24,6 +24,7 @@ dependencies {
     implementation(libs.ktor.serialization.json)
     implementation(libs.ktor.tls.certificates)
     implementation(libs.jmdns)
+    runtimeOnly(libs.slf4j.nop) // silences "No SLF4J providers" from Netty/dbus-java
     implementation(libs.zxing.core)
     implementation(libs.dbus.java.core)
     implementation(libs.dbus.java.transport)
@@ -49,7 +50,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Rpm)
             packageName = "landrop"
-            packageVersion = "0.4.0"
+            packageVersion = "0.4.1"
             description = "Send text and files between phone and desktop over the local network"
             vendor = "Emili"
             // suggestRuntimeModules output (jdk.security.auth: D-Bus SASL), plus java.naming/java.sql loaded reflectively

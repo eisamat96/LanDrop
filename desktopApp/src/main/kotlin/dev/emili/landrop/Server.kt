@@ -60,6 +60,8 @@ class ServerContext(
     val transfers: TransferTracker = TransferTracker(),
     val now: () -> Long = System::currentTimeMillis,
     val waitTimeoutMs: Long = WAIT_TIMEOUT_MS,
+    /** Which client addresses may connect; tests override it. Null = the real local-network check. */
+    val allowPeer: ((java.net.InetAddress) -> Boolean)? = null,
 )
 
 typealias LanDropServer = EmbeddedServer<*, *>
@@ -82,6 +84,7 @@ fun startServer(identity: Identity, port: Int, context: ServerContext): LanDropS
 ).start(wait = false)
 
 fun Application.landropModule(ctx: ServerContext) {
+    if (ctx.allowPeer != null) localOnly(ctx.allowPeer) else localOnly()
     install(ContentNegotiation) { json(LanDropJson) }
     routing {
         post("/pair") {

@@ -35,6 +35,7 @@ class DesktopApp(
     val port: Int,
     val bus: SessionBus?,
 ) : HistoryActions {
+    init { makePrivate(dataDir) }
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val identity = Identity.loadOrCreate(dataDir)
     val db: LanDropDatabase = createDatabase(File(dataDir, "landrop.db"))

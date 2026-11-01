@@ -218,6 +218,24 @@ class EndToEndTest {
         assertTrue(phoneDb.items().observeAllOnce().any { it.text == "arrives by itself" })
     }
 
+    @Test fun nonLocalClientsAreRefused() = runBlocking {
+        val otherPort = port + 1
+        val strict = startServer(identity, otherPort, ServerContext({ "desk" }, desktopDb, pairing, inbox, allowPeer = { false }))
+        try {
+            pinnedHttpClient(identity.fingerprint).use { client ->
+                val e = assertFails { client.get("https://127.0.0.1:$otherPort/ping") }
+                assertEquals(HttpStatusCode.Forbidden, (e as ClientRequestException).response.status)
+                // Pairing is refused too, even with a valid code
+                val code = pairing.start()
+                val pair = assertFails { SyncEngine(createInMemoryDatabase(), phoneFiles).pair(link(code).copy(port = otherPort), "Remote") }
+                assertIs<PairingException>(pair)
+            }
+        } finally {
+            strict.stop(100, 500)
+        }
+        Unit
+    }
+
     @Test fun pingReportsName() = runBlocking {
         paired()
         val token = phone.desktop()!!.token
