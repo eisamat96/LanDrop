@@ -45,3 +45,8 @@ Project note: `~/Vault/projects/landrop/landrop.md`. Build conventions copied fr
   Move to the first stable release that has them. Opt-in `ExperimentalMaterial3ExpressiveApi` is set in every module.
 - Design language: segmented list grouped by day (24dp outer / 6dp inner corners), kind badges in MaterialShapes
   (text = Cookie9Sided, link = Clover4Leaf, file = Square), pill composer, Delivered/Waiting labels.
+
+## Network exposure
+- The desktop has a public IPv6 address and the server listens on all interfaces: `LocalOnly.kt` refuses
+  every client that isn't loopback / private IPv4 / link-local / ULA / the machine's own IPv6 /64. Never remove it.
+- Data dir is forced to 700 (files 600); the Android app opts out of backup and device transfer.
