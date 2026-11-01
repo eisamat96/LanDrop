@@ -4,10 +4,12 @@ import co.touchlab.kermit.Logger
 import dev.emili.landrop.core.Kind
 import dev.emili.landrop.core.PairRequest
 import dev.emili.landrop.core.PairingLink
+import dev.emili.landrop.core.TransferTracker
 import dev.emili.landrop.core.db.ItemEntity
 import dev.emili.landrop.core.db.LanDropDatabase
 import dev.emili.landrop.core.db.PeerEntity
 import dev.emili.landrop.core.db.toIncoming
+import dev.emili.landrop.core.net.CountingOutputStream
 import dev.emili.landrop.core.net.LanDropApi
 import dev.emili.landrop.core.net.pinnedHttpClient
 import io.ktor.client.HttpClient
@@ -60,6 +62,9 @@ class SyncEngine(
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     private val mutex = Mutex()
+
+    /** File transfers in progress (both directions), for progress bars. */
+    val transfers = TransferTracker()
 
     suspend fun desktop(): PeerEntity? = db.peers().all().firstOrNull { it.id == DESKTOP_ID }
 
@@ -158,7 +163,14 @@ class SyncEngine(
             try {
                 if (item.kind == Kind.FILE) {
                     val path = item.localPath ?: error("File is gone")
-                    api.uploadFile(base, item.toDto()) { files.openOutgoing(path) }
+                    val name = item.fileName ?: "file"
+                    try {
+                        api.uploadFile(base, item.toDto(), onProgress = { transfers.progress(item.id, name, it, item.size, incoming = false) }) {
+                            files.openOutgoing(path)
+                        }
+                    } finally {
+                        transfers.finished(item.id)
+                    }
                     db.items().update(item.copy(delivered = true, deliveredAt = now(), error = null, localPath = null))
                     runCatching { files.deleteOutgoing(path) }
                 } else {
@@ -193,7 +205,14 @@ class SyncEngine(
                 val location = if (dto.kind == Kind.FILE) {
                     val incoming = files.createIncoming(dto.fileName ?: "file", dto.mime)
                     try {
-                        incoming.output.use { api.download(base, dto.id, it) }
+                        val name = dto.fileName ?: "file"
+                        try {
+                            incoming.output.use { out ->
+                                api.download(base, dto.id, CountingOutputStream(out) { transfers.progress(dto.id, name, it, dto.size, incoming = true) })
+                            }
+                        } finally {
+                            transfers.finished(dto.id)
+                        }
                         incoming.commit()
                     } catch (e: Throwable) {
                         runCatching { incoming.abort() }

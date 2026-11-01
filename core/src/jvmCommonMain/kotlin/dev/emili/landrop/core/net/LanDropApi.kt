@@ -51,13 +51,13 @@ class LanDropApi(private val client: HttpClient, private val token: String?) {
         }
     }
 
-    suspend fun uploadFile(base: String, item: ItemDto, open: () -> InputStream) {
+    suspend fun uploadFile(base: String, item: ItemDto, onProgress: (Long) -> Unit = {}, open: () -> InputStream) {
         client.put("$base/files/${item.id}") {
             auth()
             parameter("name", item.fileName)
             parameter("mime", item.mime)
             parameter("createdAt", item.createdAt)
-            setBody(StreamContent(open, item.size, item.mime))
+            setBody(StreamContent(open, item.size, item.mime, onProgress))
         }
     }
 
@@ -81,6 +81,7 @@ private class StreamContent(
     private val open: () -> InputStream,
     override val contentLength: Long?,
     mime: String?,
+    private val onProgress: (Long) -> Unit,
 ) : OutgoingContent.WriteChannelContent() {
     override val contentType: ContentType =
         mime?.let { runCatching { ContentType.parse(it) }.getOrNull() } ?: ContentType.Application.OctetStream
@@ -88,11 +89,23 @@ private class StreamContent(
     override suspend fun writeTo(channel: ByteWriteChannel) {
         open().use { input ->
             val buffer = ByteArray(64 * 1024)
+            var sent = 0L
             while (true) {
                 val n = input.read(buffer)
                 if (n < 0) break
                 channel.writeFully(buffer, 0, n)
+                sent += n
+                onProgress(sent)
             }
         }
     }
+}
+
+/** Counts bytes written through it (download progress). */
+class CountingOutputStream(private val out: OutputStream, private val onProgress: (Long) -> Unit) : OutputStream() {
+    private var count = 0L
+    override fun write(b: Int) { out.write(b); count++; onProgress(count) }
+    override fun write(b: ByteArray, off: Int, len: Int) { out.write(b, off, len); count += len; onProgress(count) }
+    override fun flush() = out.flush()
+    override fun close() = out.close()
 }

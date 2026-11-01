@@ -36,6 +36,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -66,6 +67,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.emili.landrop.core.Kind
+import dev.emili.landrop.core.Transfer
 import dev.emili.landrop.core.db.Direction
 import dev.emili.landrop.core.db.ItemEntity
 import dev.emili.landrop.core.formatSize
@@ -99,6 +101,7 @@ fun HistoryScreen(
     targetName: String,
     modifier: Modifier = Modifier,
     banner: String? = null,
+    transfers: Map<String, Transfer> = emptyMap(),
     topActions: @Composable RowScope.() -> Unit = {},
 ) {
     var confirmClear by remember { mutableStateOf(false) }
@@ -146,7 +149,7 @@ fun HistoryScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    items(items, key = { it.id }) { ItemRow(it, actions) }
+                    items(items, key = { it.id }) { ItemRow(it, actions, transfers[it.id]) }
                 }
             }
         }
@@ -190,7 +193,7 @@ private fun Composer(actions: HistoryActions, targetName: String) {
 }
 
 @Composable
-private fun ItemRow(item: ItemEntity, actions: HistoryActions) {
+private fun ItemRow(item: ItemEntity, actions: HistoryActions, transfer: Transfer?) {
     var menu by remember { mutableStateOf(false) }
     ElevatedCard(Modifier.fillMaxWidth().clickable { actions.open(item) }) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.Top) {
@@ -217,8 +220,11 @@ private fun ItemRow(item: ItemEntity, actions: HistoryActions) {
                     Kind.TEXT -> Text(item.text.orEmpty(), maxLines = 8, overflow = TextOverflow.Ellipsis)
                 }
                 Spacer(Modifier.height(4.dp))
+                if (transfer != null) {
+                    LinearProgressIndicator(progress = { transfer.fraction }, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
+                }
                 Text(
-                    item.meta(),
+                    if (transfer != null) "Sending… ${(transfer.fraction * 100).toInt()}%" else item.meta(),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

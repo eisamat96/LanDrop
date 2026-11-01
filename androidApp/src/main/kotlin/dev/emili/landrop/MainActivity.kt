@@ -109,6 +109,7 @@ class MainActivity : ComponentActivity() {
         val context = LocalContext.current
         val items by remember { app.db.items().observeAll() }.collectAsState(initial = emptyList())
         val status by app.status.collectAsState()
+        val transfers by app.engine.transfers.transfers.collectAsState()
         var confirmUnpair by remember { mutableStateOf(false) }
         val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
             if (uris.isNotEmpty()) lifecycleScope.launch { Outgoing.uris(app, uris); Sync.now(app, manual = true) }
@@ -142,7 +143,7 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
-        val banner = when (val s = status) {
+        val banner = dev.emili.landrop.core.incomingBanner(transfers) ?: when (val s = status) {
             SyncStatus.Syncing -> "Syncing with $desktopName…"
             SyncStatus.Unreachable -> "$desktopName not reachable. On another network? Items wait here until it is."
             SyncStatus.Unauthorized -> "$desktopName no longer accepts this phone. Unpair and scan a new QR."
@@ -155,6 +156,7 @@ class MainActivity : ComponentActivity() {
             actions = actions,
             targetName = desktopName,
             banner = banner,
+            transfers = transfers,
             topActions = {
                 IconButton(onClick = { Sync.now(app, manual = true) }) { Icon(Icons.Default.Sync, "Sync now") }
                 IconButton(onClick = { confirmUnpair = true }) { Icon(Icons.Default.LinkOff, "Unpair") }

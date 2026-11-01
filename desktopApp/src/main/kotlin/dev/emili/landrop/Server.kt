@@ -8,6 +8,7 @@ import dev.emili.landrop.core.OutboxResponse
 import dev.emili.landrop.core.PairRequest
 import dev.emili.landrop.core.PairResponse
 import dev.emili.landrop.core.PingResponse
+import dev.emili.landrop.core.TransferTracker
 import dev.emili.landrop.core.db.Direction
 import dev.emili.landrop.core.db.ItemEntity
 import dev.emili.landrop.core.db.LanDropDatabase
@@ -15,6 +16,7 @@ import dev.emili.landrop.core.db.PeerEntity
 import dev.emili.landrop.core.db.toIncoming
 import dev.emili.landrop.core.net.LanDropJson
 import dev.emili.landrop.core.sanitizeFileName
+import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.serialization.kotlinx.json.json
@@ -28,7 +30,7 @@ import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.request.receive
 import io.ktor.server.request.receiveStream
 import io.ktor.server.response.respond
-import io.ktor.server.response.respondFile
+import io.ktor.server.response.respondOutputStream
 import io.ktor.server.routing.RoutingCall
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
@@ -49,6 +51,8 @@ class ServerContext(
     /** Received files go here (`~/Downloads/LanDrop`). */
     val inbox: File,
     val onReceived: (ItemEntity) -> Unit = {},
+    /** Files being received from / pulled by the phone, for progress bars. */
+    val transfers: TransferTracker = TransferTracker(),
     val now: () -> Long = System::currentTimeMillis,
 )
 
@@ -115,7 +119,24 @@ fun Application.landropModule(ctx: ServerContext) {
                 val item = ctx.db.items().get(call.parameters["id"].orEmpty())
                 val file = item?.takeIf { it.direction == Direction.OUT && it.kind == Kind.FILE }?.localPath?.let(::File)
                 if (file == null || !file.isFile) return@withPeer call.respond(HttpStatusCode.NotFound)
-                call.respondFile(file)
+                val total = file.length()
+                try {
+                    call.respondOutputStream(ContentType.Application.OctetStream, contentLength = total) {
+                        file.inputStream().use { input ->
+                            val buffer = ByteArray(64 * 1024)
+                            var sent = 0L
+                            while (true) {
+                                val n = input.read(buffer)
+                                if (n < 0) break
+                                write(buffer, 0, n)
+                                sent += n
+                                ctx.transfers.progress(item.id, file.name, sent, total, incoming = false)
+                            }
+                        }
+                    }
+                } finally {
+                    ctx.transfers.finished(item.id)
+                }
             }
         }
         post("/ack") {
@@ -142,7 +163,14 @@ fun Application.landropModule(ctx: ServerContext) {
                 val name = sanitizeFileName(call.request.queryParameters["name"])
                 val mime = call.request.queryParameters["mime"]
                 val createdAt = call.request.queryParameters["createdAt"]?.toLongOrNull() ?: ctx.now()
-                val target = withContext(Dispatchers.IO) { receiveToInbox(call, ctx.inbox, id, name) }
+                val total = call.request.headers[HttpHeaders.ContentLength]?.toLongOrNull()
+                val target = try {
+                    withContext(Dispatchers.IO) {
+                        receiveToInbox(call, ctx.inbox, id, name) { ctx.transfers.progress(id, name, it, total, incoming = true) }
+                    }
+                } finally {
+                    ctx.transfers.finished(id)
+                }
                 val item = ItemDto(id, createdAt, Kind.FILE, fileName = target.name, mime = mime, size = target.length())
                     .toIncoming(peer.name, target.absolutePath, ctx.now())
                 if (ctx.db.items().insert(item) != -1L) ctx.onReceived(item)
@@ -153,11 +181,23 @@ fun Application.landropModule(ctx: ServerContext) {
 }
 
 /** Streams the body to a `.part` file, then renames it to a free name. A broken upload leaves nothing behind. */
-private suspend fun receiveToInbox(call: RoutingCall, inbox: File, id: String, name: String): File {
+private suspend fun receiveToInbox(call: RoutingCall, inbox: File, id: String, name: String, onProgress: (Long) -> Unit): File {
     inbox.mkdirs()
     val part = File(inbox, ".landrop-$id.part")
     try {
-        call.receiveStream().use { input -> part.outputStream().use { input.copyTo(it, 64 * 1024) } }
+        call.receiveStream().use { input ->
+            part.outputStream().use { out ->
+                val buffer = ByteArray(64 * 1024)
+                var received = 0L
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    out.write(buffer, 0, n)
+                    received += n
+                    onProgress(received)
+                }
+            }
+        }
         synchronized(inbox) {
             val target = freeName(inbox, name)
             if (!part.renameTo(target)) error("Could not move upload into $inbox")

@@ -186,12 +186,13 @@ private fun DesktopScreen(app: DesktopApp) {
     val items by app.db.items().observeAll().collectAsState(emptyList())
     val peers by app.db.peers().observeAll().collectAsState(emptyList())
     val message by app.message.collectAsState()
+    val transfers by app.transfers.transfers.collectAsState()
     val pairingOpen by app.pairingOpen.collectAsState()
     val devicesOpen by app.devicesOpen.collectAsState()
     var dragging by remember { mutableStateOf(false) }
 
     val waiting = items.count { it.direction == Direction.OUT && !it.delivered }
-    val banner = message ?: when {
+    val banner = message ?: dev.emili.landrop.core.incomingBanner(transfers) ?: when {
         peers.isEmpty() -> "No phone paired yet. Click the QR icon to pair one."
         waiting > 0 -> "$waiting waiting for ${peers.last().name}: it picks them up when you open LanDrop there, tap the tile, or within ~15 min on Wi-Fi."
         else -> null
@@ -225,6 +226,7 @@ private fun DesktopScreen(app: DesktopApp) {
             actions = app,
             targetName = peers.lastOrNull()?.name ?: "phone",
             banner = banner,
+            transfers = transfers,
             topActions = {
                 IconButton(onClick = { app.pairingOpen.value = true }) { Icon(Icons.Default.QrCode2, "Pair a phone") }
                 IconButton(onClick = { app.devicesOpen.value = true }) { Icon(Icons.Default.PhoneAndroid, "Devices and settings") }

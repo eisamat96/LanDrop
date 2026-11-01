@@ -45,12 +45,13 @@ class DesktopApp(
     val devicesOpen = MutableStateFlow(false)
     val message = MutableStateFlow<String?>(null)
     val quitRequested = MutableStateFlow(false)
+    val transfers = dev.emili.landrop.core.TransferTracker()
 
     private lateinit var server: LanDropServer
     private val mdns = MdnsAdvertiser(name, port, identity.fingerprint)
 
     fun start() {
-        server = startServer(identity, port, ServerContext(name, db, pairing, inbox, onReceived = ::onReceived))
+        server = startServer(identity, port, ServerContext(name, db, pairing, inbox, onReceived = ::onReceived, transfers = transfers))
         mdns.start()
         Logger.i { "Listening on https://0.0.0.0:$port, fingerprint ${identity.fingerprint}" }
     }
