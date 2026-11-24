@@ -22,12 +22,13 @@ import java.util.concurrent.TimeUnit
 
 object Sync {
     const val KEY_MANUAL = "manual"
+    const val KEY_WOKEN = "woken"
 
-    /** App open, share, tile, pull button. Runs right away; queued after a running sync. */
-    fun now(context: Context, manual: Boolean = false) {
+    /** App open, share, tile, pull, wake ping ([woken]). Runs right away; queued after a running sync. */
+    fun now(context: Context, manual: Boolean = false, woken: Boolean = false) {
         val request = OneTimeWorkRequestBuilder<SyncWorker>()
             .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
-            .setInputData(workDataOf(KEY_MANUAL to manual))
+            .setInputData(workDataOf(KEY_MANUAL to manual, KEY_WOKEN to woken))
             .build()
         WorkManager.getInstance(context).enqueueUniqueWork("sync-now", ExistingWorkPolicy.APPEND_OR_REPLACE, request)
     }
@@ -67,6 +68,11 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             onFailure = { SyncStatus.Failed(it.message ?: it::class.simpleName.orEmpty()) },
         )
         val r = result.getOrNull()
+        // Woken up but the desktop can't be reached from here (mobile data, another network): say so
+        if (r == SyncResult.Unreachable && inputData.getBoolean(Sync.KEY_WOKEN, false)) {
+            app.engine.desktop()?.let { Notifications.waiting(applicationContext, it.name) }
+        }
+        if (r is SyncResult.Done) Notifications.clearWaiting(applicationContext)
         if (r is SyncResult.Done && r.received.isNotEmpty()) Notifications.received(applicationContext, r.desktop, r.received)
         if (manual) {
             val desktop = app.engine.desktop()?.name ?: "desktop"

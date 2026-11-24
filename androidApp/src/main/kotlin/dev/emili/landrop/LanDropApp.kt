@@ -33,9 +33,10 @@ class LanDropApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        Push.init(this)
         db = createDatabase(this)
         files = AndroidFileStore(this)
-        engine = SyncEngine(db, files, discover = { peer -> NsdDiscovery.find(this, peer.fingerprint) })
+        engine = SyncEngine(db, files, discover = { peer -> NsdDiscovery.find(this, peer.fingerprint) }, pushToken = Push::token)
         loadSettings()
         Notifications.createChannels(this)
         Sync.schedulePeriodic(this)

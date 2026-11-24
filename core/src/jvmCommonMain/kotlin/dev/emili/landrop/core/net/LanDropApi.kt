@@ -6,6 +6,7 @@ import dev.emili.landrop.core.OutboxResponse
 import dev.emili.landrop.core.PairRequest
 import dev.emili.landrop.core.PairResponse
 import dev.emili.landrop.core.PingResponse
+import dev.emili.landrop.core.PushTokenRequest
 import dev.emili.landrop.core.WaitResponse
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
@@ -42,6 +43,14 @@ class LanDropApi(private val client: HttpClient, private val token: String?) {
     /** Tells the desktop to forget this phone (its token stops working). */
     suspend fun unpair(base: String) {
         client.post("$base/unpair") { auth() }
+    }
+
+    suspend fun registerPush(base: String, pushToken: String) {
+        client.post("$base/push-token") {
+            auth()
+            contentType(ContentType.Application.Json)
+            setBody(PushTokenRequest(pushToken))
+        }
     }
 
     suspend fun sendItem(base: String, item: ItemDto) {

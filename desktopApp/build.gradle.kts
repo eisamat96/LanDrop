@@ -33,6 +33,7 @@ dependencies {
 
     testImplementation(kotlin("test"))
     testImplementation(libs.coroutines.test)
+    testImplementation(libs.sqlite.bundled) // builds a version 1 database for the migration test
     testImplementation(libs.ktor.server.test.host)
 }
 
@@ -52,7 +53,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Rpm)
             packageName = "landrop"
-            packageVersion = "0.5.0"
+            packageVersion = "0.6.0"
             description = "Send text and files between phone and desktop over the local network"
             vendor = "Emili"
             // suggestRuntimeModules output (jdk.security.auth: D-Bus SASL), plus java.naming/java.sql loaded reflectively

@@ -392,6 +392,17 @@ private fun DevicesDialog(app: DesktopApp, peers: List<dev.emili.landrop.core.db
                     }
                     Switch(checked = autoClean, onCheckedChange = app::setAutoClean)
                 }
+                val wake by app.wakeEnabled.collectAsState()
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Wake the phone")
+                        Text(
+                            if (app.wakeAvailable) "An empty ping through Google, so items arrive with the app closed" else "Needs $FCM_KEY in the data folder",
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                    Switch(checked = wake && app.wakeAvailable, enabled = app.wakeAvailable, onCheckedChange = app::setWakeEnabled)
+                }
                 Text("Received files: ${app.inbox}", style = MaterialTheme.typography.labelSmall)
                 Text("Port ${app.port} · ${identity.keyType} · certificate SHA-256", style = MaterialTheme.typography.labelSmall)
                 SelectionContainer {

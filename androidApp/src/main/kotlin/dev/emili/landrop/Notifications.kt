@@ -22,6 +22,7 @@ object Notifications {
     private const val SYNC = "sync"
     const val SYNC_ID = 1
     private const val RECEIVED_ID = 2
+    private const val WAITING_ID = 3
 
     fun createChannels(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java)
@@ -34,14 +35,32 @@ object Notifications {
         .setContentTitle("Syncing with desktop")
         .build()
 
+    private fun allowed(context: Context) = Build.VERSION.SDK_INT < 33 ||
+        context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+
+    private fun openApp(context: Context) = PendingIntent.getActivity(
+        context, 0, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        PendingIntent.FLAG_IMMUTABLE,
+    )
+
+    /** A wake ping arrived away from home. */
+    fun waiting(context: Context, desktop: String) {
+        if (!allowed(context)) return
+        val notification = Notification.Builder(context, RECEIVED)
+            .setSmallIcon(R.drawable.ic_send)
+            .setContentIntent(openApp(context))
+            .setAutoCancel(true)
+            .setContentTitle("$desktop has something waiting")
+            .setContentText("It arrives when you're on the same network")
+            .build()
+        context.getSystemService(NotificationManager::class.java).notify(WAITING_ID, notification)
+    }
+
+    fun clearWaiting(context: Context) = context.getSystemService(NotificationManager::class.java).cancel(WAITING_ID)
+
     fun received(context: Context, desktop: String, items: List<ItemEntity>) {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) return
-        val open = PendingIntent.getActivity(
-            context, 0, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            PendingIntent.FLAG_IMMUTABLE,
-        )
+        if (!allowed(context)) return
+        val open = openApp(context)
         val builder = Notification.Builder(context, RECEIVED)
             .setSmallIcon(R.drawable.ic_send)
             .setContentIntent(open)

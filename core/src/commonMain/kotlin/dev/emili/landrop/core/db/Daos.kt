@@ -83,6 +83,12 @@ interface PeerDao {
     @Query("UPDATE peers SET last_host = :host, last_seen = :at WHERE id = :id")
     suspend fun seen(id: String, host: String?, at: Long)
 
+    @Query("UPDATE peers SET push_token = :token WHERE id = :id")
+    suspend fun setPushToken(id: String, token: String?)
+
+    @Query("UPDATE peers SET push_token = NULL")
+    suspend fun clearPushTokens()
+
     @Delete
     suspend fun delete(peer: PeerEntity)
 }

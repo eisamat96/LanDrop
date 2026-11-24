@@ -36,6 +36,9 @@ import java.util.UUID
 
 const val AUDIT_DIR = "audit"
 
+/** Google service account key for the wake ping; private like everything in the data dir. */
+const val FCM_KEY = "fcm-key.json"
+
 /** Desktop state and actions. UI and tray both call into this; all I/O runs on [scope] (IO). */
 class DesktopApp(
     val dataDir: File,
@@ -64,12 +67,26 @@ class DesktopApp(
     val quitRequested = MutableStateFlow(false)
     val transfers = dev.emili.landrop.core.TransferTracker()
 
+    private val fcm = ServiceAccount.load(File(dataDir, FCM_KEY))?.let { FcmSender(it) }
+    private val wakePing = fcm?.let { WakePing(db, it, audit) }
+    /** There is a key to send wake pings with (`fcm-key.json` in the data dir). */
+    val wakeAvailable: Boolean get() = wakePing != null
+    val wakeEnabled = MutableStateFlow(settings["wake_ping"] != "false")
+
+    /** Turning it off also forgets the phones' push tokens; they register again if it comes back on. */
+    fun setWakeEnabled(on: Boolean) {
+        wakeEnabled.value = on
+        settings["wake_ping"] = on.toString()
+        audit.event("push.setting", "on" to on)
+        if (!on) scope.launch { db.peers().clearPushTokens() }
+    }
+
     private lateinit var server: LanDropServer
     private var mdns = MdnsAdvertiser(name.value, port, identity.fingerprint)
 
     private fun launchServer(identity: Identity) = startServer(
         identity, port,
-        ServerContext({ name.value }, db, pairing, inbox, onReceived = ::onReceived, transfers = transfers, audit = audit),
+        ServerContext({ name.value }, db, pairing, inbox, onReceived = ::onReceived, transfers = transfers, audit = audit, wake = { wakePing?.takeIf { wakeEnabled.value } }),
     )
 
     fun start() {
@@ -80,6 +97,7 @@ class DesktopApp(
         )
         if (identity.isWeak) audit.event("identity.weak", "fingerprint" to identity.fingerprint, "key" to identity.keyType)
         mdns.start()
+        wakePing?.start(scope) // no tokens are stored while it's off, so there is nobody to ping
         NautilusScript.install()
         // Delete a sent folder's zip as soon as the phone acks it (the waiting count drops)
         scope.launch { db.items().observeDeliverableOut().collect { runCatching { cleanZips() } } }

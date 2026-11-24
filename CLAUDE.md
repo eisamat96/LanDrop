@@ -65,3 +65,15 @@ Project note: `~/Vault/projects/landrop/landrop.md`. Build conventions copied fr
 - Network-triggered events go in `FAILURES` or `TRAFFIC` so they're rate-limited. Print entries only through `printable()`.
 - Test the packaged app with `LANDROP_PROFILE`, scratch `XDG_DATA_HOME`, and `JAVA_TOOL_OPTIONS=-Duser.home=<scratch>` (it writes a Nautilus script).
   Run `createReleaseDistributable` first: `packageReleaseRpm` does not refresh `binaries/main-release/app`.
+
+## Wake ping (FCM)
+- Desktop → phone only: `WakePing` decides when, `FcmSender` sends an empty message (`data: {t: sync}`). Never put item data in it, and never act
+  on its content on the phone: it only triggers `Sync.now`. `FcmSender` is the only code that talks to the internet (normal CA checks, fixed hosts).
+- `fcm-key.json` (service account, FCM role only) lives in the desktop data dir; no key = feature off. Firebase ids for the APK are `fcm.*` in
+  `local.properties`. Neither goes in git or logs, and neither do push tokens, access tokens or Google's response bodies.
+- The phone only gets a Google token when a paired desktop's `/ping` says `needsPushToken`; `peers.push_token` is cleared by re-pairing.
+- A collapsed `/wait` can outlive the app by 25 s, so a "connected" phone is pinged after 8 s if it hasn't called `/outbox`.
+
+## Packaged launcher
+- jpackage's launcher segfaults in `setenv` when new pipes are 8 KB (user over `fs.pipe-user-pages-soft`, e.g. a Proton game with hundreds of
+  wineserver pipes): it passes ~12 KB of config through one. Not our code; run the runtime's classes with a matching JDK's `java` to test meanwhile.

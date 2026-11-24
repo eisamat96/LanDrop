@@ -14,7 +14,16 @@ object Protocol {
 enum class Kind { TEXT, LINK, FILE }
 
 @Serializable
-data class PingResponse(val name: String, val version: Int = Protocol.VERSION)
+data class PingResponse(
+    val name: String,
+    val version: Int = Protocol.VERSION,
+    /** Wake ping: null = off (or an older desktop), true = the desktop needs this phone's push token, false = it has one. */
+    val needsPushToken: Boolean? = null,
+)
+
+/** `POST /push-token`: where to send this phone's wake ping. */
+@Serializable
+data class PushTokenRequest(val token: String)
 
 @Serializable
 data class PairRequest(

@@ -263,7 +263,7 @@ class MainActivity : ComponentActivity() {
                 title = { Text("Unpair $desktopName?") },
                 text = { Text("You'll need to scan a new QR on the desktop to pair again. History stays.") },
                 confirmButton = {
-                    TextButton(onClick = { confirmUnpair = false; lifecycleScope.launch { app.engine.unpair(); app.status.value = SyncStatus.Idle } }) { Text("Unpair") }
+                    TextButton(onClick = { confirmUnpair = false; lifecycleScope.launch { app.engine.unpair(); Push.forget(); app.status.value = SyncStatus.Idle } }) { Text("Unpair") }
                 },
                 dismissButton = { TextButton(onClick = { confirmUnpair = false }) { Text("Cancel") } },
             )

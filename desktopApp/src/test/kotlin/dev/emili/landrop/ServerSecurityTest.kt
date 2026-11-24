@@ -63,9 +63,10 @@ class ServerSecurityTest {
     private val port = ServerSocket(0).use { it.localPort }
     @Volatile private var free = Long.MAX_VALUE / 2
     @Volatile private var allow = true
+    @Volatile private var wake: WakePing? = null
     private val server = startServer(
         identity, port,
-        ServerContext({ "desk" }, db, pairing, inbox, allowPeer = { allow }, audit = sink, freeBytes = { free }, waitTimeoutMs = 200),
+        ServerContext({ "desk" }, db, pairing, inbox, allowPeer = { allow }, audit = sink, freeBytes = { free }, waitTimeoutMs = 200, wake = { wake }),
     )
     private val base = "https://127.0.0.1:$port"
     private val client: HttpClient = pinnedHttpClient(identity.fingerprint).config { expectSuccess = false }
@@ -136,6 +137,25 @@ class ServerSecurityTest {
         val all = events.joinToString { it.fields.toString() }
         assertFalse(real in all)
         assertFalse("guess-1234" in all)
+    }
+
+    @Test fun pushTokenNeedsAuthAndTheFeature() = runBlocking<Unit> {
+        val token = pair()
+        val body = "{\"token\":\"" + "a".repeat(40) + "\"}"
+        suspend fun post(auth: String?, b: Any) = status {
+            client.post("$base/push-token") { auth?.let { bearerAuth(it) }; contentType(ContentType.Application.Json); setBody(b) }
+        }
+        assertEquals(404, post(token, body), "off")
+        wake = WakePing(db, { PushResult.Sent })
+        assertEquals(401, post(null, body))
+        assertEquals(401, post("wrong", body))
+        assertEquals(400, post(token, "{\"token\":\"short\"}"))
+        assertEquals(413, post(token, "{\"token\":\"" + "a".repeat(8000) + "\"}"))
+        assertEquals(null, db.peers().all().single().pushToken)
+        assertEquals(204, post(token, body))
+        assertEquals("a".repeat(40), db.peers().all().single().pushToken)
+        await("push.registered")
+        assertFalse("a".repeat(40) in events.joinToString { it.fields.toString() }, "the push token stays out of the audit log")
     }
 
     @Test fun otherLimits() = runBlocking<Unit> {

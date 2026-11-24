@@ -41,12 +41,15 @@ class EndToEndTest {
     private val pairing = PairingManager()
     private val inbox = File(tmp, "inbox")
     private val received = mutableListOf<ItemEntity>()
+    @Volatile private var wake: WakePing? = null
     @Volatile private var deskName = "desk"
-    private val server = startServer(identity, port, ServerContext({ deskName }, desktopDb, pairing, inbox, onReceived = { received += it }, waitTimeoutMs = 600))
+    private val server = startServer(identity, port, ServerContext({ deskName }, desktopDb, pairing, inbox, onReceived = { received += it }, waitTimeoutMs = 600, wake = { wake }))
 
     private val phoneDb = createInMemoryDatabase()
     private val phoneFiles = TempFileStore(File(tmp, "phone"))
-    private val phone = SyncEngine(phoneDb, phoneFiles)
+    private var pushToken: String? = "a".repeat(40)
+    private var tokenAsked = 0
+    private val phone = SyncEngine(phoneDb, phoneFiles, pushToken = { tokenAsked++; pushToken })
 
     private val desktopApp get() = TestDesktop(desktopDb)
 
@@ -92,6 +95,51 @@ class EndToEndTest {
         phone.pair(link(), "Pixel", id)
         assertEquals(1, desktopDb.peers().all().size)
         assertIs<SyncResult.Done>(phone.syncNow(), "the newest token works")
+        Unit
+    }
+
+    private val noSend = WakePing(desktopDb, { PushResult.Sent })
+
+    @Test fun pushTokenIsOnlyGivenWhenAsked() = runBlocking {
+        paired()
+        assertIs<SyncResult.Done>(phone.syncNow())
+        assertEquals(0, tokenAsked, "wake ping off: the phone doesn't even ask Google for a token")
+        wake = noSend
+        assertIs<SyncResult.Done>(phone.syncNow())
+        assertEquals(pushToken, desktopDb.peers().all().single().pushToken)
+        assertEquals(pushToken, phone.desktop()!!.pushToken)
+    }
+
+    @Test fun changedOrLostPushTokenIsRegisteredAgain() = runBlocking {
+        paired()
+        wake = noSend
+        phone.syncNow()
+        pushToken = "b".repeat(40)
+        phone.syncNow()
+        assertEquals(pushToken, desktopDb.peers().all().single().pushToken, "changed on the phone")
+        desktopDb.peers().clearPushTokens()
+        phone.syncNow()
+        assertEquals(pushToken, desktopDb.peers().all().single().pushToken, "lost on the desktop")
+    }
+
+    @Test fun rePairingForgetsThePushToken() = runBlocking {
+        val id = UUID.randomUUID().toString()
+        wake = noSend
+        phone.pair(link(), "Pixel", id)
+        phone.syncNow()
+        phone.pair(link(), "Pixel", id)
+        assertEquals(null, desktopDb.peers().all().single().pushToken)
+        assertEquals(null, phone.desktop()!!.pushToken)
+    }
+
+    @Test fun brokenPushTokenDoesNotBreakSync() = runBlocking {
+        paired()
+        wake = noSend
+        pushToken = "not valid" // the desktop answers 400
+        assertIs<SyncResult.Done>(phone.syncNow())
+        assertEquals(null, desktopDb.peers().all().single().pushToken)
+        pushToken = null // no Play services
+        assertIs<SyncResult.Done>(phone.syncNow())
         Unit
     }
 

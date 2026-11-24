@@ -8,6 +8,7 @@ import dev.emili.landrop.core.OutboxResponse
 import dev.emili.landrop.core.PairRequest
 import dev.emili.landrop.core.PairResponse
 import dev.emili.landrop.core.PingResponse
+import dev.emili.landrop.core.PushTokenRequest
 import dev.emili.landrop.core.TransferTracker
 import dev.emili.landrop.core.WAIT_TIMEOUT_MS
 import dev.emili.landrop.core.WaitResponse
@@ -77,6 +78,8 @@ class ServerContext(
     /** Uploads that would leave less than this free are refused. */
     val minFreeBytes: Long = 1024L * 1024 * 1024,
     val freeBytes: (File) -> Long = { it.usableSpace },
+    /** Null = wake ping off: phones aren't asked for a push token and can't leave one. */
+    val wake: () -> WakePing? = { null },
 ) {
     /** Set by [startServer]; null under `testApplication`, which has no sockets. */
     internal var connections: ConnectionGuard? = null
@@ -90,11 +93,13 @@ object BodyLimits {
     const val PAIR = 4L * 1024
     const val ACK = 256L * 1024
     const val ITEMS = 1024L * 1024
+    const val PUSH_TOKEN = 4L * 1024
 
     fun forPath(method: HttpMethod, path: String): Long = when {
         method == HttpMethod.Post && path == "/pair" -> PAIR
         method == HttpMethod.Post && path == "/ack" -> ACK
         method == HttpMethod.Post && path == "/items" -> ITEMS
+        method == HttpMethod.Post && path == "/push-token" -> PUSH_TOKEN
         method == HttpMethod.Put && path.startsWith("/files/") -> Long.MAX_VALUE // authenticated, checked against free disk space
         else -> 0
     }
@@ -158,10 +163,24 @@ fun Application.landropModule(ctx: ServerContext) {
             }
         }
         get("/ping") {
-            call.withPeer(ctx) { call.respond(PingResponse(ctx.desktopName())) }
+            call.withPeer(ctx) { peer ->
+                val needsToken = ctx.wake()?.let { peer.pushToken == null }
+                call.respond(PingResponse(ctx.desktopName(), needsPushToken = needsToken))
+            }
+        }
+        post("/push-token") {
+            call.withPeer(ctx) { peer ->
+                if (ctx.wake() == null) return@withPeer call.refuse(HttpStatusCode.NotFound, ctx)
+                val token = call.receive<PushTokenRequest>().token
+                if (!WakePing.isToken(token)) return@withPeer call.respond(HttpStatusCode.BadRequest)
+                ctx.db.peers().setPushToken(peer.id, token)
+                ctx.audit.event("push.registered", "ip" to call.clientIp, "peer" to peer.name, "peerId" to peer.id)
+                call.respond(HttpStatusCode.NoContent)
+            }
         }
         get("/outbox") {
-            call.withPeer(ctx) {
+            call.withPeer(ctx) { peer ->
+                ctx.wake()?.collected(peer.id)
                 val items = ctx.db.items().pendingOut().filter { item ->
                     if (item.kind != Kind.FILE) return@filter true
                     val exists = item.localPath?.let { File(it).isFile } == true
@@ -174,10 +193,16 @@ fun Application.landropModule(ctx: ServerContext) {
         // Long-poll: answers as soon as something is queued for the phone, or after WAIT_TIMEOUT_MS with 0.
         // The phone holds one of these open while LanDrop is on screen, so items show up without a refresh.
         get("/wait") {
-            call.withPeer(ctx) {
-                val pending = withTimeoutOrNull(ctx.waitTimeoutMs) {
-                    ctx.db.items().observeDeliverableOut().first { it > 0 }
-                } ?: 0
+            call.withPeer(ctx) { peer ->
+                val wake = ctx.wake()
+                wake?.waitOpened(peer.id)
+                val pending = try {
+                    withTimeoutOrNull(ctx.waitTimeoutMs) {
+                        ctx.db.items().observeDeliverableOut().first { it > 0 }
+                    } ?: 0
+                } finally {
+                    wake?.waitClosed(peer.id)
+                }
                 call.respond(WaitResponse(pending))
             }
         }

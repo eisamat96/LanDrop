@@ -54,4 +54,9 @@ data class PeerEntity(
     @ColumnInfo(name = "last_host") val lastHost: String? = null,
     @ColumnInfo(name = "last_seen") val lastSeen: Long? = null,
     @ColumnInfo(name = "paired_at") val pairedAt: Long,
+    /**
+     * FCM registration token for the wake ping. On the desktop: where to ping that phone. On the phone: the
+     * token this desktop was last given. Re-pairing writes a new row, which clears it on both sides.
+     */
+    @ColumnInfo(name = "push_token") val pushToken: String? = null,
 )

@@ -64,6 +64,8 @@ class SyncEngine(
     private val discover: suspend (PeerEntity) -> List<String> = { emptyList() },
     private val clientFactory: (fingerprint: String) -> HttpClient = ::pinnedHttpClient,
     private val now: () -> Long = System::currentTimeMillis,
+    /** This phone's FCM token; only asked for when the paired desktop has the wake ping on. */
+    private val pushToken: suspend () -> String? = { null },
 ) {
     private val mutex = Mutex()
 
@@ -109,7 +111,7 @@ class SyncEngine(
             withTimeout(4000) {
                 clientFactory(peer.fingerprint).use { client ->
                     val api = LanDropApi(client, peer.token)
-                    findDesktop(api, peer)?.let { api.unpair(it) }
+                    findDesktop(api, peer)?.let { api.unpair(it.base) }
                 }
             }
         }
@@ -122,9 +124,11 @@ class SyncEngine(
             clientFactory(peer.fingerprint).use { client ->
                 val api = LanDropApi(client, peer.token)
                 try {
-                    val base = findDesktop(api, peer) ?: return@withContext SyncResult.Unreachable
+                    val found = findDesktop(api, peer) ?: return@withContext SyncResult.Unreachable
+                    val base = found.base
                     val (sent, failed) = push(api, base, peer)
                     val received = pull(api, base, peer)
+                    registerPush(api, found, peer)
                     SyncResult.Done(peer.name, sent, received, failed)
                 } catch (e: ClientRequestException) {
                     if (e.response.status == HttpStatusCode.Unauthorized) SyncResult.Unauthorized else throw e
@@ -147,7 +151,7 @@ class SyncEngine(
             val pending = try {
                 clientFactory(peer.fingerprint).use { client ->
                     val api = LanDropApi(client, peer.token)
-                    findDesktop(api, peer)?.let { api.waitForItems(it) }
+                    findDesktop(api, peer)?.let { api.waitForItems(it.base) }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -166,7 +170,7 @@ class SyncEngine(
     }
 
     /** Last known address first (cheap), then mDNS (handles DHCP changes), then the QR addresses. */
-    private suspend fun findDesktop(api: LanDropApi, peer: PeerEntity): String? {
+    private suspend fun findDesktop(api: LanDropApi, peer: PeerEntity): Found? {
         var mismatch = false
         val onMismatch = { mismatch = true }
         peer.lastHost?.let { host -> tryHost(api, peer, host, onMismatch)?.let { return it } }
@@ -178,14 +182,14 @@ class SyncEngine(
         return null
     }
 
-    private suspend fun tryHost(api: LanDropApi, peer: PeerEntity, host: String, onMismatch: () -> Unit): String? {
+    private suspend fun tryHost(api: LanDropApi, peer: PeerEntity, host: String, onMismatch: () -> Unit): Found? {
         val base = "https://${hostPort(host, peer.port)}"
         return try {
             val ping = api.ping(base)
             db.peers().seen(peer.id, host, now())
             // The desktop may have been renamed since pairing
             if (ping.name.isNotBlank() && ping.name != peer.name) db.peers().rename(peer.id, ping.name)
-            base
+            Found(base, ping.needsPushToken)
         } catch (e: CancellationException) {
             throw e
         } catch (e: ClientRequestException) {
@@ -195,6 +199,21 @@ class SyncEngine(
             if (generateSequence(e as Throwable?) { it.cause }.any { it is PinMismatchException }) onMismatch()
             log.d { "Desktop not at $host: ${e::class.simpleName}" }
             null
+        }
+    }
+
+    /** Best effort: the items are already through, so a failure here only means no wake ping yet. */
+    private suspend fun registerPush(api: LanDropApi, found: Found, peer: PeerEntity) {
+        val needed = found.needsPushToken ?: return
+        try {
+            val token = pushToken() ?: return
+            if (!needed && token == peer.pushToken) return
+            api.registerPush(found.base, token)
+            db.peers().setPushToken(peer.id, token)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log.w { "Push token not registered: ${e::class.simpleName}" }
         }
     }
 
@@ -275,6 +294,9 @@ class SyncEngine(
         return received
     }
 }
+
+/** Where the paired desktop answered, and what it said about the wake ping. */
+private class Found(val base: String, val needsPushToken: Boolean?)
 
 private class IdentityChangedException : Exception()
 
