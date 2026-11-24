@@ -25,6 +25,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.toShape
+import kotlinx.coroutines.delay
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
+import androidx.compose.material3.pulltorefresh.pullToRefresh
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -78,7 +85,16 @@ fun PhoneScreen(
     var adding by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
-    val pill = rememberStatusPillState(status)
+    // The sync runs in a worker that takes a moment to start: show it as syncing from the touch on
+    var requested by remember { mutableStateOf(false) }
+    LaunchedEffect(status) { requested = false }
+    LaunchedEffect(requested) { if (requested) { delay(3_000); requested = false } }
+    val shown = when {
+        requested && status?.tone != StatusTone.Busy -> PhoneStatus("Syncing with ${device.name}…", StatusTone.Busy)
+        else -> status ?: PhoneStatus("Paired with ${device.name}", StatusTone.Ok)
+    }
+    val requestSync = { requested = true; onSync() }
+    val pill = rememberStatusPillState(shown)
     val closeDrawerAnd = { action: () -> Unit -> scope.launch { drawer.close() }; action() }
     val showOptions = { item: ItemEntity -> focus.clearFocus(); optionsId = item.id }
     val closeSearch = { focus.clearFocus(); searching = false; query = "" }
@@ -96,7 +112,7 @@ fun PhoneScreen(
                 DrawerContent(
                     device, autoClean, canClear = items.isNotEmpty(),
                     onSearch = { closeDrawerAnd { searching = true } },
-                    onSync = { closeDrawerAnd(onSync) },
+                    onSync = { closeDrawerAnd(requestSync) },
                     onAutoClean = onAutoClean,
                     onUnpair = { closeDrawerAnd(onUnpair) },
                     onClear = { closeDrawerAnd { confirmClear = true } },
@@ -121,12 +137,12 @@ fun PhoneScreen(
                 SearchScreen(items, actions, transfers, query, { query = it }, closeSearch, showOptions)
             } else {
                 MainScreen(
-                    items, actions, device.name, status, pill, transfers, listState, draft,
+                    items, actions, device.name, shown, pill, transfers, listState, draft,
                     onDraftChange = { draft = it },
                     onSend = { if (draft.isNotBlank()) { actions.send(draft); draft = "" } },
                     onAdd = { adding = true },
                     onMenu = { scope.launch { drawer.open() } },
-                    onSync = onSync,
+                    onSync = requestSync,
                     onOptions = showOptions,
                 )
             }
@@ -154,7 +170,7 @@ private fun MainScreen(
     items: List<ItemEntity>,
     actions: HistoryActions,
     targetName: String,
-    status: PhoneStatus?,
+    status: PhoneStatus,
     pill: StatusPillState,
     transfers: Map<String, Transfer>,
     listState: LazyListState,
@@ -166,26 +182,46 @@ private fun MainScreen(
     onSync: () -> Unit,
     onOptions: (ItemEntity) -> Unit,
 ) {
+    val pull = rememberPullToRefreshState()
+    val busy = status.tone == StatusTone.Busy
+    // True from letting go until the pull has sprung back, so the label doesn't flip on its way out
+    var released by remember { mutableStateOf(false) }
+    LaunchedEffect(pull) {
+        snapshotFlow { pull.distanceFraction == 0f }.collect { atRest -> if (atRest) released = false }
+    }
     EdgeToEdgeScreen(
         title = "LanDrop",
         navigationIcon = MenuTwoLines,
         navigationLabel = "Open menu",
         onNavigation = onMenu,
         bottomBar = { ComposerField(draft, onDraftChange, "Send to $targetName", onAdd, onSend) },
-        topExtra = if (status?.pinned == true) 84.dp else 36.dp, // a pinned pill is several lines tall and stays
+        topExtra = if (status.pinned) 84.dp else 36.dp, // a pinned pill is several lines tall and stays
+        // isRefreshing stays false: the pull always springs back and the pill shows the sync itself
+        modifier = Modifier.pullToRefresh(
+            isRefreshing = false, state = pull, enabled = !busy, threshold = 72.dp,
+            onRefresh = { released = true; onSync() },
+        ),
         overlay = {
-            if (status != null) {
-                StatusPill(status, pill, onSync, Modifier.align(Alignment.TopCenter).padding(top = 2.dp, start = 12.dp, end = 12.dp))
-            }
+            StatusPill(
+                status, pill, pull, released, onSync,
+                Modifier.align(Alignment.TopCenter).padding(top = 2.dp, start = 12.dp, end = 12.dp),
+            )
         },
     ) { padding ->
         if (items.isEmpty()) {
-            EmptyState(
-                MaterialShapes.SoftBurst.toShape(), Icons.Default.SyncAlt, "Nothing here yet",
-                "Send text or files to $targetName, or receive them from it.", padding,
-            )
+            // A list only so that it can be pulled
+            LazyColumn(Modifier.fillMaxSize().followPull(pull)) {
+                item {
+                    Box(Modifier.fillParentMaxSize()) {
+                        EmptyState(
+                            MaterialShapes.SoftBurst.toShape(), Icons.Default.SyncAlt, "Nothing here yet",
+                            "Send text or files to $targetName, or receive them from it.", padding,
+                        )
+                    }
+                }
+            }
         } else {
-            HistoryList(items, actions, transfers, listState, padding, onOptions = onOptions)
+            HistoryList(items, actions, transfers, listState, padding, Modifier.followPull(pull), onOptions)
         }
     }
 }

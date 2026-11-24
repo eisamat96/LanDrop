@@ -25,10 +25,12 @@ import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -86,7 +88,8 @@ internal fun EdgeToEdgeScreen(
         OverlayPadding(bars, density, statusBar + TopBarHeight + topExtra, start, end)
     }
     Box(modifier.fillMaxSize().drawBehind { drawRect(surface) }) {
-        content(padding)
+        // No Scaffold or Surface here to set it: text would be black in dark theme
+        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) { content(padding) }
 
         // Bottom: content fades out behind the floating field, down to the screen edge
         Column(
