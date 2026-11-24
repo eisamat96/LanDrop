@@ -2,6 +2,7 @@ package dev.emili.landrop.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -97,7 +98,7 @@ internal fun HistoryList(
     listState: LazyListState,
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier,
-    /** Opens the item's options elsewhere (the phone's sheet); null shows them in a dropdown. */
+    /** Long press opens the item's options elsewhere (the phone's sheet); null shows a ⋮ button with a dropdown. */
     onOptions: ((ItemEntity) -> Unit)? = null,
 ) {
     val rows = remember(items) { grouped(items) }
@@ -136,24 +137,33 @@ internal fun segmentShape(first: Boolean, last: Boolean): Shape {
 
 @Composable
 private fun ItemRow(item: ItemEntity, actions: HistoryActions, transfer: Transfer?, shape: Shape, modifier: Modifier, onOptions: ((ItemEntity) -> Unit)?) {
-    var menu by remember { mutableStateOf(false) }
+    val click = if (onOptions == null) {
+        Modifier.clickable { actions.open(item) }
+    } else {
+        Modifier.combinedClickable(onLongClickLabel = "Options", onLongClick = { onOptions(item) }) { actions.open(item) }
+    }
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainer,
         shape = shape,
-        modifier = modifier.fillMaxWidth().clip(shape).clickable { actions.open(item) },
+        modifier = modifier.fillMaxWidth().clip(shape).then(click),
     ) {
-        Row(Modifier.padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = if (onOptions == null) 4.dp else 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             ItemSummary(item, actions, transfer, Modifier.weight(1f))
             if (item.kind != Kind.FILE) {
+                if (onOptions != null) Spacer(Modifier.size(8.dp))
                 FilledTonalIconButton(onClick = { actions.copy(item) }, shapes = IconButtonDefaults.shapes()) {
                     Icon(Icons.Default.ContentCopy, "Copy", Modifier.size(20.dp))
                 }
             }
-            Box {
-                IconButton(onClick = { if (onOptions != null) onOptions(item) else menu = true }, shapes = IconButtonDefaults.shapes()) {
-                    Icon(Icons.Default.MoreVert, "Options")
+            if (onOptions == null) {
+                var menu by remember { mutableStateOf(false) }
+                Box {
+                    IconButton(onClick = { menu = true }, shapes = IconButtonDefaults.shapes()) { Icon(Icons.Default.MoreVert, "Options") }
+                    GroupedMenu(expanded = menu, onDismiss = { menu = false }, groups = itemOptions(item, actions))
                 }
-                if (onOptions == null) GroupedMenu(expanded = menu, onDismiss = { menu = false }, groups = itemOptions(item, actions))
             }
         }
     }
