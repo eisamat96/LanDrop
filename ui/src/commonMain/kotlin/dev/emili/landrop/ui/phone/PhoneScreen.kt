@@ -1,0 +1,226 @@
+package dev.emili.landrop.ui.phone
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SyncAlt
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialShapes
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.material3.toShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.backhandler.BackHandler
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import dev.emili.landrop.core.Transfer
+import dev.emili.landrop.core.db.ItemEntity
+import dev.emili.landrop.ui.EmptyState
+import dev.emili.landrop.ui.FollowNewest
+import dev.emili.landrop.ui.HistoryActions
+import dev.emili.landrop.ui.HistoryList
+import dev.emili.landrop.ui.matches
+import kotlinx.coroutines.launch
+
+/** The paired phone UI: history with a floating composer, a drawer for everything else, and the search screen. */
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+fun PhoneScreen(
+    items: List<ItemEntity>,
+    actions: HistoryActions,
+    device: PhoneDevice,
+    status: PhoneStatus?,
+    transfers: Map<String, Transfer>,
+    autoClean: Boolean,
+    onAutoClean: (Boolean) -> Unit,
+    onSync: () -> Unit,
+    onUnpair: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val focus = LocalFocusManager.current
+    val drawer = rememberDrawerState(DrawerValue.Closed)
+    var searching by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var draft by rememberSaveable { mutableStateOf("") }
+    var adding by remember { mutableStateOf(false) }
+    var confirmClear by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    val pill = rememberStatusPillState(status)
+    val closeDrawerAnd = { action: () -> Unit -> scope.launch { drawer.close() }; action() }
+    val closeSearch = { focus.clearFocus(); searching = false; query = "" }
+
+    FollowNewest(items, listState)
+    // The keyboard would stay up over the drawer
+    LaunchedEffect(drawer.targetValue) { if (drawer.targetValue == DrawerValue.Open) focus.clearFocus() }
+    BackHandler(enabled = searching) { closeSearch() }
+
+    ModalNavigationDrawer(
+        drawerState = drawer,
+        gesturesEnabled = !searching,
+        drawerContent = {
+            ModalDrawerSheet(drawerState = drawer) {
+                DrawerContent(
+                    device, autoClean, canClear = items.isNotEmpty(),
+                    onSearch = { closeDrawerAnd { searching = true } },
+                    onSync = { closeDrawerAnd(onSync) },
+                    onAutoClean = onAutoClean,
+                    onUnpair = { closeDrawerAnd(onUnpair) },
+                    onClear = { closeDrawerAnd { confirmClear = true } },
+                )
+            }
+        },
+    ) {
+        val slide = MaterialTheme.motionScheme.defaultSpatialSpec<IntOffset>()
+        val fade = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
+        AnimatedContent(
+            targetState = searching,
+            transitionSpec = {
+                if (targetState) {
+                    (fadeIn(fade) + slideInVertically(slide) { it / 12 }) togetherWith fadeOut(fade)
+                } else {
+                    fadeIn(fade) togetherWith (fadeOut(fade) + slideOutVertically(slide) { it / 12 })
+                }
+            },
+            label = "screen",
+        ) { search ->
+            if (search) {
+                SearchScreen(items, actions, transfers, query, { query = it }, closeSearch)
+            } else {
+                MainScreen(
+                    items, actions, device.name, status, pill, transfers, listState, draft,
+                    onDraftChange = { draft = it },
+                    onSend = { if (draft.isNotBlank()) { actions.send(draft); draft = "" } },
+                    onAdd = { adding = true },
+                    onMenu = { scope.launch { drawer.open() } },
+                    onSync = onSync,
+                )
+            }
+        }
+    }
+
+    if (adding) AddSheet(device.name, actions) { adding = false }
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            icon = { Icon(Icons.Default.DeleteSweep, null) },
+            title = { Text("Clear history?") },
+            text = { Text("Removes every entry from this device's history. Received files stay where they were saved.") },
+            confirmButton = { TextButton(onClick = { confirmClear = false; actions.clearAll() }) { Text("Clear") } },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun MainScreen(
+    items: List<ItemEntity>,
+    actions: HistoryActions,
+    targetName: String,
+    status: PhoneStatus?,
+    pill: StatusPillState,
+    transfers: Map<String, Transfer>,
+    listState: LazyListState,
+    draft: String,
+    onDraftChange: (String) -> Unit,
+    onSend: () -> Unit,
+    onAdd: () -> Unit,
+    onMenu: () -> Unit,
+    onSync: () -> Unit,
+) {
+    EdgeToEdgeScreen(
+        title = "LanDrop",
+        navigationIcon = MenuTwoLines,
+        navigationLabel = "Open menu",
+        onNavigation = onMenu,
+        bottomBar = { ComposerField(draft, onDraftChange, "Send to $targetName", onAdd, onSend) },
+        topExtra = if (status?.pinned == true) 84.dp else 36.dp, // a pinned pill is several lines tall and stays
+        overlay = {
+            if (status != null) {
+                StatusPill(status, pill, onSync, Modifier.align(Alignment.TopCenter).padding(top = 2.dp, start = 12.dp, end = 12.dp))
+            }
+        },
+    ) { padding ->
+        if (items.isEmpty()) {
+            EmptyState(
+                MaterialShapes.SoftBurst.toShape(), Icons.Default.SyncAlt, "Nothing here yet",
+                "Send text or files to $targetName, or receive them from it.", padding,
+            )
+        } else {
+            HistoryList(items, actions, transfers, listState, padding)
+        }
+    }
+}
+
+@Composable
+private fun SearchScreen(
+    items: List<ItemEntity>,
+    actions: HistoryActions,
+    transfers: Map<String, Transfer>,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onBack: () -> Unit,
+) {
+    val trimmed = query.trim()
+    val results = remember(items, trimmed) { if (trimmed.isEmpty()) emptyList() else items.filter { it.matches(trimmed) } }
+    val listState = rememberLazyListState()
+    LaunchedEffect(trimmed) { listState.scrollToItem(0) }
+    EdgeToEdgeScreen(
+        title = "Search",
+        navigationIcon = Icons.AutoMirrored.Filled.ArrowBack,
+        navigationLabel = "Back",
+        onNavigation = onBack,
+        bottomBar = { SearchField(query, onQueryChange) },
+    ) { padding ->
+        when {
+            trimmed.isEmpty() -> EmptyState(
+                MaterialShapes.Cookie6Sided.toShape(), Icons.Default.Search, "Search history", "Text, links, file names or devices.", padding,
+            )
+            results.isEmpty() -> EmptyState(
+                MaterialShapes.Cookie6Sided.toShape(), Icons.Default.Search, "No matches", "Nothing matches “$trimmed”.", padding,
+            )
+            else -> HistoryList(results, actions, transfers, listState, padding)
+        }
+    }
+}
+
+/** Two-line burger: lighter than the standard three-line icon. */
+private val MenuTwoLines: ImageVector by lazy {
+    ImageVector.Builder("MenuTwoLines", 24.dp, 24.dp, 24f, 24f).apply {
+        path(stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round) {
+            moveTo(4f, 9f); lineTo(20f, 9f)
+            moveTo(4f, 15f); lineTo(14f, 15f)
+        }
+    }.build()
+}

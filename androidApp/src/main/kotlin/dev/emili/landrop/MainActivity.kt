@@ -20,9 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -42,7 +40,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -52,10 +49,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.material.icons.filled.AutoDelete
-import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -74,10 +67,14 @@ import dev.emili.landrop.core.sync.PairingException
 import dev.emili.landrop.core.db.Direction
 import dev.emili.landrop.ui.HistoryActions
 import dev.emili.landrop.ui.ItemAction
-import dev.emili.landrop.ui.MenuEntry
 import androidx.core.net.toUri
-import dev.emili.landrop.ui.HistoryScreen
 import dev.emili.landrop.ui.LanDropTheme
+import dev.emili.landrop.core.incomingBanner
+import dev.emili.landrop.core.db.PeerEntity
+import dev.emili.landrop.ui.phone.PhoneDevice
+import dev.emili.landrop.ui.phone.PhoneScreen
+import dev.emili.landrop.ui.phone.PhoneStatus
+import dev.emili.landrop.ui.phone.StatusTone
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import dev.emili.landrop.ui.formatTime
@@ -93,6 +90,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        window.isNavigationBarContrastEnforced = false // the screens draw their own scrim behind it
         handle(intent)
         // While LanDrop is on screen, hold a long-poll to the desktop so new items appear without a refresh
         lifecycleScope.launch {
@@ -155,12 +153,13 @@ class MainActivity : ComponentActivity() {
         when (val d = desktop) {
             Unit -> Box(Modifier.fillMaxSize())
             null -> PairScreen()
-            else -> History((d as dev.emili.landrop.core.db.PeerEntity).name)
+            else -> History(d as PeerEntity)
         }
     }
 
     @Composable
-    private fun History(desktopName: String) {
+    private fun History(desktop: PeerEntity) {
+        val desktopName = desktop.name
         val app = landrop
         val context = LocalContext.current
         val items by remember { app.db.items().observeAll() }.collectAsState(initial = emptyList())
@@ -228,35 +227,35 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
-        val banner = dev.emili.landrop.core.incomingBanner(transfers) ?: when (val s = status) {
-            SyncStatus.Syncing -> "Syncing with $desktopName…"
-            SyncStatus.Unreachable -> "$desktopName not reachable. On another network? Items wait here until it is."
-            SyncStatus.Unauthorized -> "$desktopName no longer accepts this phone. Unpair and scan a new QR."
-            SyncStatus.IdentityChanged -> "$desktopName's identity changed. If you renewed it there, unpair and scan a new QR. If not, don't."
-            is SyncStatus.Failed -> "Sync failed: ${s.message}"
-            is SyncStatus.Synced -> "Synced with $desktopName at ${formatTime(s.at)}"
+        val receiving = incomingBanner(transfers)
+        val pill = if (receiving != null) PhoneStatus(receiving, StatusTone.Busy) else when (val st = status) {
+            SyncStatus.Syncing -> PhoneStatus("Syncing with $desktopName…", StatusTone.Busy)
+            SyncStatus.Unreachable ->
+                PhoneStatus("$desktopName not reachable. On another network? Items wait here until it is.", StatusTone.Offline)
+            SyncStatus.Unauthorized ->
+                PhoneStatus("$desktopName no longer accepts this phone. Unpair and scan a new QR.", StatusTone.Problem, pinned = true)
+            SyncStatus.IdentityChanged -> PhoneStatus(
+                "$desktopName's identity changed. If you renewed it there, unpair and scan a new QR. If not, don't.",
+                StatusTone.Problem, pinned = true,
+            )
+            is SyncStatus.Failed -> PhoneStatus("Sync failed: ${st.message}", StatusTone.Problem)
+            is SyncStatus.Synced -> PhoneStatus("Synced with $desktopName at ${formatTime(st.at)}", StatusTone.Ok)
             SyncStatus.Idle -> null
         }
         val autoClean by app.autoClean.collectAsState()
-        HistoryScreen(
+        PhoneScreen(
             items = items,
             actions = actions,
-            targetName = desktopName,
-            banner = banner,
-            busy = status == SyncStatus.Syncing || transfers.values.any { it.incoming },
+            device = PhoneDevice(desktopName, desktop.lastHost, desktop.lastSeen, desktop.pairedAt),
+            status = pill,
             transfers = transfers,
-            topActions = {
-                IconButton(onClick = { Sync.now(app, manual = true) }, shapes = IconButtonDefaults.shapes()) {
-                    Icon(Icons.Default.Sync, "Sync now")
-                }
+            autoClean = autoClean,
+            onAutoClean = { on ->
+                app.setAutoClean(on)
+                lifecycleScope.launch { app.runAutoClean() }
             },
-            menuItems = listOf(
-                MenuEntry("Auto-clean after ${dev.emili.landrop.core.db.AUTO_CLEAN_DAYS} days", Icons.Default.AutoDelete, checked = autoClean) {
-                    app.setAutoClean(!autoClean)
-                    lifecycleScope.launch { app.runAutoClean() }
-                },
-                MenuEntry("Unpair $desktopName", Icons.Default.LinkOff) { confirmUnpair = true },
-            ),
+            onSync = { Sync.now(app) }, // the pill shows the result, no toast needed
+            onUnpair = { confirmUnpair = true },
         )
         if (confirmUnpair) {
             AlertDialog(
