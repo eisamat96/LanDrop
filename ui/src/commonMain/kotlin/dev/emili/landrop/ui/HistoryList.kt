@@ -97,6 +97,8 @@ internal fun HistoryList(
     listState: LazyListState,
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier,
+    /** Opens the item's options elsewhere (the phone's sheet); null shows them in a dropdown. */
+    onOptions: ((ItemEntity) -> Unit)? = null,
 ) {
     val rows = remember(items) { grouped(items) }
     LazyColumn(
@@ -115,7 +117,7 @@ internal fun HistoryList(
                 )
                 is Row_.Entry -> ItemRow(
                     row.item, actions, transfers[row.item.id], segmentShape(row.first, row.last),
-                    Modifier.animateItem(),
+                    Modifier.animateItem(), onOptions,
                 )
             }
         }
@@ -133,7 +135,7 @@ internal fun segmentShape(first: Boolean, last: Boolean): Shape {
 }
 
 @Composable
-private fun ItemRow(item: ItemEntity, actions: HistoryActions, transfer: Transfer?, shape: Shape, modifier: Modifier) {
+private fun ItemRow(item: ItemEntity, actions: HistoryActions, transfer: Transfer?, shape: Shape, modifier: Modifier, onOptions: ((ItemEntity) -> Unit)?) {
     var menu by remember { mutableStateOf(false) }
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainer,
@@ -141,63 +143,72 @@ private fun ItemRow(item: ItemEntity, actions: HistoryActions, transfer: Transfe
         modifier = modifier.fillMaxWidth().clip(shape).clickable { actions.open(item) },
     ) {
         Row(Modifier.padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            val thumb = remember(item.id, item.localPath) { if (item.mime?.startsWith("image/") == true) actions.thumbnail(item) else null }
-            if (thumb != null) {
-                AsyncImage(
-                    model = thumb, contentDescription = null, contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(56.dp).clip(RoundedCornerShape(16.dp)),
-                )
-            } else {
-                KindBadge(item)
-            }
-            Spacer(Modifier.size(14.dp))
-            Column(Modifier.weight(1f)) {
-                when (item.kind) {
-                    Kind.FILE -> {
-                        Text(
-                            item.fileName ?: "file", style = MaterialTheme.typography.titleSmallEmphasized,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        )
-                        item.size?.let {
-                            Text(formatSize(it), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                    Kind.LINK -> Text(
-                        item.text.orEmpty(), color = MaterialTheme.colorScheme.tertiary, fontWeight = FontWeight.Medium,
-                        maxLines = 3, overflow = TextOverflow.Ellipsis,
-                    )
-                    Kind.TEXT -> Text(item.text.orEmpty(), style = MaterialTheme.typography.bodyLarge, maxLines = 8, overflow = TextOverflow.Ellipsis)
-                }
-                if (transfer != null) {
-                    LinearWavyProgressIndicator(progress = { transfer.fraction }, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
-                }
-                Spacer(Modifier.height(4.dp))
-                Meta(item, transfer)
-                item.error?.takeIf { !item.delivered }?.let {
-                    Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
-                }
-            }
+            ItemSummary(item, actions, transfer, Modifier.weight(1f))
             if (item.kind != Kind.FILE) {
                 FilledTonalIconButton(onClick = { actions.copy(item) }, shapes = IconButtonDefaults.shapes()) {
                     Icon(Icons.Default.ContentCopy, "Copy", Modifier.size(20.dp))
                 }
             }
             Box {
-                IconButton(onClick = { menu = true }, shapes = IconButtonDefaults.shapes()) { Icon(Icons.Default.MoreVert, "More") }
-                GroupedMenu(
-                    expanded = menu,
-                    onDismiss = { menu = false },
-                    groups = listOf(
-                        buildList {
-                            if (item.kind != Kind.TEXT && (item.kind == Kind.LINK || item.localPath != null)) {
-                                add(MenuEntry("Open", Icons.AutoMirrored.Filled.OpenInNew) { actions.open(item) })
-                            }
-                            if (item.kind != Kind.FILE) add(MenuEntry("Copy", Icons.Default.ContentCopy) { actions.copy(item) })
-                            actions.extraActions(item).forEach { add(MenuEntry(it.label, it.icon, run = it.run)) }
-                        },
-                        listOf(MenuEntry("Delete", Icons.Default.Delete, destructive = true) { actions.delete(item) }),
-                    ),
+                IconButton(onClick = { if (onOptions != null) onOptions(item) else menu = true }, shapes = IconButtonDefaults.shapes()) {
+                    Icon(Icons.Default.MoreVert, "Options")
+                }
+                if (onOptions == null) GroupedMenu(expanded = menu, onDismiss = { menu = false }, groups = itemOptions(item, actions))
+            }
+        }
+    }
+}
+
+/** What can be done with [item], as groups; the destructive ones come last. */
+internal fun itemOptions(item: ItemEntity, actions: HistoryActions): List<List<MenuEntry>> = listOf(
+    buildList {
+        if (item.kind != Kind.TEXT && (item.kind == Kind.LINK || item.localPath != null)) {
+            add(MenuEntry("Open", Icons.AutoMirrored.Filled.OpenInNew) { actions.open(item) })
+        }
+        if (item.kind != Kind.FILE) add(MenuEntry("Copy", Icons.Default.ContentCopy) { actions.copy(item) })
+        actions.extraActions(item).forEach { add(MenuEntry(it.label, it.icon, run = it.run)) }
+    },
+    listOf(MenuEntry("Delete", Icons.Default.Delete, destructive = true) { actions.delete(item) }),
+)
+
+/** The item itself: thumbnail or kind badge, its text or file name, and where it came from. */
+@Composable
+internal fun ItemSummary(item: ItemEntity, actions: HistoryActions, transfer: Transfer?, modifier: Modifier = Modifier) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        val thumb = remember(item.id, item.localPath) { if (item.mime?.startsWith("image/") == true) actions.thumbnail(item) else null }
+        if (thumb != null) {
+            AsyncImage(
+                model = thumb, contentDescription = null, contentScale = ContentScale.Crop,
+                modifier = Modifier.size(56.dp).clip(RoundedCornerShape(16.dp)),
+            )
+        } else {
+            KindBadge(item)
+        }
+        Spacer(Modifier.size(14.dp))
+        Column(Modifier.weight(1f)) {
+            when (item.kind) {
+                Kind.FILE -> {
+                    Text(
+                        item.fileName ?: "file", style = MaterialTheme.typography.titleSmallEmphasized,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    )
+                    item.size?.let {
+                        Text(formatSize(it), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                Kind.LINK -> Text(
+                    item.text.orEmpty(), color = MaterialTheme.colorScheme.tertiary, fontWeight = FontWeight.Medium,
+                    maxLines = 3, overflow = TextOverflow.Ellipsis,
                 )
+                Kind.TEXT -> Text(item.text.orEmpty(), style = MaterialTheme.typography.bodyLarge, maxLines = 8, overflow = TextOverflow.Ellipsis)
+            }
+            if (transfer != null) {
+                LinearWavyProgressIndicator(progress = { transfer.fraction }, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
+            }
+            Spacer(Modifier.height(4.dp))
+            Meta(item, transfer)
+            item.error?.takeIf { !item.delivered }?.let {
+                Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
             }
         }
     }

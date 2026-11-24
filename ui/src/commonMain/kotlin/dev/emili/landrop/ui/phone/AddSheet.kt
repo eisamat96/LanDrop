@@ -42,9 +42,9 @@ import androidx.compose.ui.unit.dp
 import dev.emili.landrop.ui.HistoryActions
 import kotlinx.coroutines.launch
 
-/** What the + button offers: everything that can be sent besides typed text. */
+/** A bottom sheet of actions: [content] gets a `pick` that slides the sheet away, then runs the action. */
 @Composable
-internal fun AddSheet(targetName: String, actions: HistoryActions, onDismiss: () -> Unit) {
+internal fun ActionSheet(onDismiss: () -> Unit, content: @Composable (pick: (() -> Unit) -> Unit) -> Unit) {
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     var picked by remember { mutableStateOf(false) } // a second tap while the sheet slides away does nothing
@@ -53,11 +53,17 @@ internal fun AddSheet(targetName: String, actions: HistoryActions, onDismiss: ()
         picked = true
         scope.launch { sheet.hide() }.invokeOnCompletion { onDismiss(); action() }
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet) { AddSheetContent(targetName, actions, ::pick) }
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet) { content(::pick) }
+}
+
+/** What the + button offers: everything that can be sent besides typed text. */
+@Composable
+internal fun AddSheet(targetName: String, actions: HistoryActions, onDismiss: () -> Unit) {
+    ActionSheet(onDismiss) { pick -> AddSheetContent(targetName, actions, pick) }
 }
 
 @Composable
-internal fun AddSheetContent(targetName: String, actions: HistoryActions, pick: (() -> Unit) -> Unit) {
+private fun AddSheetContent(targetName: String, actions: HistoryActions, pick: (() -> Unit) -> Unit) {
     val colors = MaterialTheme.colorScheme
     Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
         Text(

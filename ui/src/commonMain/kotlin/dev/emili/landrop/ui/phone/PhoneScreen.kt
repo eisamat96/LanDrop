@@ -74,11 +74,13 @@ fun PhoneScreen(
     var searching by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var draft by rememberSaveable { mutableStateOf("") }
+    var optionsId by rememberSaveable { mutableStateOf<String?>(null) }
     var adding by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val pill = rememberStatusPillState(status)
     val closeDrawerAnd = { action: () -> Unit -> scope.launch { drawer.close() }; action() }
+    val showOptions = { item: ItemEntity -> focus.clearFocus(); optionsId = item.id }
     val closeSearch = { focus.clearFocus(); searching = false; query = "" }
 
     FollowNewest(items, listState)
@@ -116,7 +118,7 @@ fun PhoneScreen(
             label = "screen",
         ) { search ->
             if (search) {
-                SearchScreen(items, actions, transfers, query, { query = it }, closeSearch)
+                SearchScreen(items, actions, transfers, query, { query = it }, closeSearch, showOptions)
             } else {
                 MainScreen(
                     items, actions, device.name, status, pill, transfers, listState, draft,
@@ -125,12 +127,16 @@ fun PhoneScreen(
                     onAdd = { adding = true },
                     onMenu = { scope.launch { drawer.open() } },
                     onSync = onSync,
+                    onOptions = showOptions,
                 )
             }
         }
     }
 
     if (adding) AddSheet(device.name, actions) { adding = false }
+    items.firstOrNull { it.id == optionsId }?.let { item ->
+        ItemSheet(item, actions, transfers[item.id]) { optionsId = null }
+    }
     if (confirmClear) {
         AlertDialog(
             onDismissRequest = { confirmClear = false },
@@ -158,6 +164,7 @@ private fun MainScreen(
     onAdd: () -> Unit,
     onMenu: () -> Unit,
     onSync: () -> Unit,
+    onOptions: (ItemEntity) -> Unit,
 ) {
     EdgeToEdgeScreen(
         title = "LanDrop",
@@ -178,7 +185,7 @@ private fun MainScreen(
                 "Send text or files to $targetName, or receive them from it.", padding,
             )
         } else {
-            HistoryList(items, actions, transfers, listState, padding)
+            HistoryList(items, actions, transfers, listState, padding, onOptions = onOptions)
         }
     }
 }
@@ -191,6 +198,7 @@ private fun SearchScreen(
     query: String,
     onQueryChange: (String) -> Unit,
     onBack: () -> Unit,
+    onOptions: (ItemEntity) -> Unit,
 ) {
     val trimmed = query.trim()
     val results = remember(items, trimmed) { if (trimmed.isEmpty()) emptyList() else items.filter { it.matches(trimmed) } }
@@ -210,7 +218,7 @@ private fun SearchScreen(
             results.isEmpty() -> EmptyState(
                 MaterialShapes.Cookie6Sided.toShape(), Icons.Default.Search, "No matches", "Nothing matches “$trimmed”.", padding,
             )
-            else -> HistoryList(results, actions, transfers, listState, padding)
+            else -> HistoryList(results, actions, transfers, listState, padding, onOptions = onOptions)
         }
     }
 }

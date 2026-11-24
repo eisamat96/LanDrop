@@ -83,23 +83,23 @@ internal fun DrawerContent(
             }
             Spacer(Modifier.size(20.dp))
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                DrawerRow(
+                SegmentRow(
                     0, 2, Icons.Default.Sync, "Sync now",
                     device.lastSeen?.let { "Last seen ${formatTime(it)}" } ?: "Paired ${formatTime(device.pairedAt)}",
                     Modifier.clickable(role = Role.Button, onClick = onSync),
                 )
-                DrawerRow(
+                SegmentRow(
                     1, 2, Icons.Default.AutoDelete, "Auto-clean", "Remove items after $AUTO_CLEAN_DAYS days",
                     Modifier.toggleable(autoClean, role = Role.Switch, onValueChange = onAutoClean),
                 ) { Switch(checked = autoClean, onCheckedChange = null) }
             }
         }
         Column(Modifier.padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            DrawerRow(
+            SegmentRow(
                 0, 2, Icons.Default.LinkOff, "Unpair ${device.name}", "Paired ${formatTime(device.pairedAt)}",
                 Modifier.clickable(role = Role.Button, onClick = onUnpair),
             )
-            DrawerRow(
+            SegmentRow(
                 1, 2, Icons.Default.DeleteSweep, "Clear history", null,
                 Modifier.clickable(enabled = canClear, role = Role.Button, onClick = onClear),
                 tint = MaterialTheme.colorScheme.error, enabled = canClear,
@@ -108,8 +108,9 @@ internal fun DrawerContent(
     }
 }
 
+/** A row of a segmented group: drawer entries and item options. */
 @Composable
-private fun DrawerRow(
+internal fun SegmentRow(
     index: Int,
     count: Int,
     icon: ImageVector,
