@@ -1,13 +1,13 @@
 # LanDrop
 
 Send text, links and files between my Android phone and my Linux desktop over the home Wi-Fi.
-No cloud, no always-on service on the phone.
+Items never leave the LAN; no always-on service on the phone. Optional: an empty wake ping through FCM.
 
 - **Desktop** (Compose Desktop, tray app): HTTPS-only server on port 47820 with an outbox. Drag and drop
   files onto the window, type text, or "Send clipboard" from the tray. Received files go to
   `~/Downloads/LanDrop` (XDG download dir). Notifications on arrival.
 - **Phone**: a client that only pulls. Syncs on app open, after sharing, from the Quick Settings
-  tile "LanDrop sync", and via WorkManager every ~15 min on Wi-Fi. Share sheet target for any
+  tile "LanDrop sync", when the desktop pings it (FCM, optional), and via WorkManager every ~15 min on Wi-Fi. Share sheet target for any
   text/file. Received files go to `Download/LanDrop`.
 - **Pastebin history** on both sides; every item has a UUID, so retries never duplicate.
 - **Security**: the desktop's self-signed cert is pinned by SHA-256 (from the pairing QR); each phone
