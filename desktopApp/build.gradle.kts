@@ -21,6 +21,8 @@ dependencies {
     implementation(libs.ktor.server.core)
     implementation(libs.ktor.server.netty)
     implementation(libs.ktor.server.content.negotiation)
+    implementation(libs.ktor.server.body.limit)
+    implementation(platform(libs.netty.bom)) // newer than the one Ktor brings
     implementation(libs.ktor.serialization.json)
     implementation(libs.ktor.tls.certificates)
     implementation(libs.jmdns)
@@ -50,7 +52,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Rpm)
             packageName = "landrop"
-            packageVersion = "0.4.1"
+            packageVersion = "0.4.2"
             description = "Send text and files between phone and desktop over the local network"
             vendor = "Emili"
             // suggestRuntimeModules output (jdk.security.auth: D-Bus SASL), plus java.naming/java.sql loaded reflectively

@@ -232,6 +232,7 @@ class MainActivity : ComponentActivity() {
             SyncStatus.Syncing -> "Syncing with $desktopName…"
             SyncStatus.Unreachable -> "$desktopName not reachable. On another network? Items wait here until it is."
             SyncStatus.Unauthorized -> "$desktopName no longer accepts this phone. Unpair and scan a new QR."
+            SyncStatus.IdentityChanged -> "$desktopName's identity changed. If you renewed it there, unpair and scan a new QR. If not, don't."
             is SyncStatus.Failed -> "Sync failed: ${s.message}"
             is SyncStatus.Synced -> "Synced with $desktopName at ${formatTime(s.at)}"
             SyncStatus.Idle -> null

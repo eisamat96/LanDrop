@@ -21,12 +21,20 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import dev.emili.landrop.core.db.autoClean
 import kotlinx.coroutines.launch
 import java.io.File
 import java.net.InetAddress
 import java.net.URLConnection
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
 import java.util.UUID
+
+const val AUDIT_DIR = "audit"
 
 /** Desktop state and actions. UI and tray both call into this; all I/O runs on [scope] (IO). */
 class DesktopApp(
@@ -37,10 +45,13 @@ class DesktopApp(
 ) : HistoryActions {
     init { makePrivate(dataDir) }
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    val identity = Identity.loadOrCreate(dataDir)
+    val audit = AuditLog(File(dataDir, AUDIT_DIR))
+    private val identityState = MutableStateFlow(Identity.loadOrCreate(dataDir))
+    val identityFlow: StateFlow<Identity> = identityState
+    val identity: Identity get() = identityState.value
     val db: LanDropDatabase = createDatabase(File(dataDir, "landrop.db"))
     private val zips = File(dataDir, "zips").apply { mkdirs() }
-    val pairing = PairingManager()
+    val pairing = PairingManager(audit = audit)
     private val settings = Settings(File(dataDir, "settings.properties"))
     val defaultName: String = runCatching { InetAddress.getLocalHost().hostName }.getOrDefault("Desktop").substringBefore('.')
     /** Name shown on the phone; editable in Devices and settings. */
@@ -56,8 +67,18 @@ class DesktopApp(
     private lateinit var server: LanDropServer
     private var mdns = MdnsAdvertiser(name.value, port, identity.fingerprint)
 
+    private fun launchServer(identity: Identity) = startServer(
+        identity, port,
+        ServerContext({ name.value }, db, pairing, inbox, onReceived = ::onReceived, transfers = transfers, audit = audit),
+    )
+
     fun start() {
-        server = startServer(identity, port, ServerContext({ name.value }, db, pairing, inbox, onReceived = ::onReceived, transfers = transfers))
+        server = launchServer(identity)
+        audit.event(
+            "app.start", "version" to (System.getProperty("jpackage.app-version") ?: "dev"), "port" to port,
+            "fingerprint" to identity.fingerprint, "key" to identity.keyType,
+        )
+        if (identity.isWeak) audit.event("identity.weak", "fingerprint" to identity.fingerprint, "key" to identity.keyType)
         mdns.start()
         NautilusScript.install()
         // Delete a sent folder's zip as soon as the phone acks it (the waiting count drops)
@@ -76,7 +97,46 @@ class DesktopApp(
         mdns.stop()
         runCatching { server.stop(300, 1000) }
         bus?.close()
+        audit.event("app.stop")
+        audit.close()
         db.close()
+    }
+
+    private val rotating = Mutex()
+
+    /**
+     * New certificate. Unpairs every phone (they pin the old one), so only the user starts it. Returns false,
+     * with everything as it was, if the new identity couldn't be saved.
+     */
+    suspend fun rotateIdentity(): Boolean = rotating.withLock {
+        val old = identity
+        val stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))
+        val fresh = try {
+            Identity.rotate(dataDir, stamp)
+        } catch (e: Exception) {
+            Logger.w(e) { "Identity renewal failed" }
+            audit.event("identity.failed", "error" to e::class.simpleName)
+            flash("Couldn't renew the identity; nothing changed")
+            return@withLock false
+        }
+        audit.event("identity.rotated", "old" to old.fingerprint, "new" to fresh.fingerprint, "key" to fresh.keyType)
+        pairing.cancel()
+        db.peers().all().forEach { peer ->
+            db.peers().delete(peer)
+            audit.event("unpair", "by" to "identity renewal", "peer" to peer.name, "peerId" to peer.id)
+        }
+        identityState.value = fresh
+        mdns.stop()
+        runCatching { server.stop(300, 1000) }
+        var started = false
+        for (attempt in 1..10) {
+            started = runCatching { server = launchServer(fresh) }.onFailure { Logger.w(it) { "Server restart failed ($attempt)" } }.isSuccess
+            if (started) break
+            delay(500)
+        }
+        mdns = MdnsAdvertiser(name.value, port, fresh.fingerprint).also { it.start() }
+        if (!started) flash("Identity renewed, but the server didn't restart: quit and open LanDrop")
+        true
     }
 
     fun show() { windowVisible.value = true }
@@ -147,7 +207,9 @@ class DesktopApp(
     override fun send(text: String) {
         val t = text.trim().ifEmpty { return }
         scope.launch {
-            db.items().insert(ItemEntity(UUID.randomUUID().toString(), System.currentTimeMillis(), Direction.OUT, classifyText(t), targetName(), text = t))
+            val item = ItemEntity(UUID.randomUUID().toString(), System.currentTimeMillis(), Direction.OUT, classifyText(t), targetName(), text = t)
+            db.items().insert(item)
+            audit.event("text.queued", "peer" to item.peer, "item" to item.id, "kind" to item.kind.name, "length" to t.length)
         }
     }
 
@@ -181,6 +243,7 @@ class DesktopApp(
                 else -> return@forEach
             }
             db.items().insert(item)
+            audit.event("file.queued", "peer" to target, "item" to id, "name" to item.fileName, "path" to f.absolutePath, "size" to item.size)
             queued++
         }
         return queued
@@ -246,11 +309,27 @@ class DesktopApp(
         scope.launch { Clipboard.write(text); flash("Copied") }
     }
 
-    override fun delete(item: ItemEntity) { scope.launch { db.items().delete(item.id); cleanZips() } }
+    override fun delete(item: ItemEntity) { scope.launch {
+        db.items().delete(item.id)
+        audit.event("history.delete", "item" to item.id, "kind" to item.kind.name, "name" to item.fileName)
+        cleanZips()
+    } }
 
-    override fun clearAll() { scope.launch { db.items().deleteAll(); cleanZips() } }
+    override fun clearAll() { scope.launch {
+        val count = db.items().observeAll().first().size
+        db.items().deleteAll()
+        audit.event("history.clear", "count" to count)
+        cleanZips()
+    } }
 
-    fun unpair(peer: PeerEntity) { scope.launch { db.peers().delete(peer) } }
+    fun unpair(peer: PeerEntity) { scope.launch {
+        db.peers().delete(peer)
+        audit.event("unpair", "by" to "desktop", "peer" to peer.name, "peerId" to peer.id)
+    } }
+
+    fun openAuditLog() {
+        AuditLog.files(audit.dir).lastOrNull()?.let { xdgOpen(it.second.absolutePath) } ?: flash("The audit log is empty")
+    }
 }
 
 /** GTK-native file chooser via the desktop portal would need more D-Bus; zenity/AWT is enough here. */

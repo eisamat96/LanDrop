@@ -11,6 +11,7 @@ import dev.emili.landrop.core.db.PeerEntity
 import dev.emili.landrop.core.db.toIncoming
 import dev.emili.landrop.core.net.CountingOutputStream
 import dev.emili.landrop.core.net.LanDropApi
+import dev.emili.landrop.core.net.PinMismatchException
 import dev.emili.landrop.core.net.pinnedHttpClient
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.ClientRequestException
@@ -43,6 +44,8 @@ sealed interface SyncResult {
     data object NotPaired : SyncResult
     data object Unreachable : SyncResult
     data object Unauthorized : SyncResult
+    /** Only an unexpected certificate answered. Never trusted automatically: the user has to pair again. */
+    data object IdentityChanged : SyncResult
     data class Done(val desktop: String, val sent: Int, val received: List<ItemEntity>, val failed: Int) : SyncResult
 }
 
@@ -125,6 +128,8 @@ class SyncEngine(
                     SyncResult.Done(peer.name, sent, received, failed)
                 } catch (e: ClientRequestException) {
                     if (e.response.status == HttpStatusCode.Unauthorized) SyncResult.Unauthorized else throw e
+                } catch (e: IdentityChangedException) {
+                    SyncResult.IdentityChanged
                 }
             }
         }
@@ -162,15 +167,18 @@ class SyncEngine(
 
     /** Last known address first (cheap), then mDNS (handles DHCP changes), then the QR addresses. */
     private suspend fun findDesktop(api: LanDropApi, peer: PeerEntity): String? {
-        peer.lastHost?.let { host -> tryHost(api, peer, host)?.let { return it } }
+        var mismatch = false
+        val onMismatch = { mismatch = true }
+        peer.lastHost?.let { host -> tryHost(api, peer, host, onMismatch)?.let { return it } }
         val discovered = runCatching { discover(peer) }.getOrDefault(emptyList())
         val rest = (discovered + peer.hosts.split(',')).map { it.trim() }
             .filter { it.isNotEmpty() && it != peer.lastHost }.distinct()
-        for (host in rest) tryHost(api, peer, host)?.let { return it }
+        for (host in rest) tryHost(api, peer, host, onMismatch)?.let { return it }
+        if (mismatch) throw IdentityChangedException()
         return null
     }
 
-    private suspend fun tryHost(api: LanDropApi, peer: PeerEntity, host: String): String? {
+    private suspend fun tryHost(api: LanDropApi, peer: PeerEntity, host: String, onMismatch: () -> Unit): String? {
         val base = "https://${hostPort(host, peer.port)}"
         return try {
             val ping = api.ping(base)
@@ -184,6 +192,7 @@ class SyncEngine(
             if (e.response.status == HttpStatusCode.Unauthorized) throw e
             null
         } catch (e: Exception) {
+            if (generateSequence(e as Throwable?) { it.cause }.any { it is PinMismatchException }) onMismatch()
             log.d { "Desktop not at $host: ${e::class.simpleName}" }
             null
         }
@@ -266,6 +275,8 @@ class SyncEngine(
         return received
     }
 }
+
+private class IdentityChangedException : Exception()
 
 class PairingException(message: String, cause: Throwable? = null) : Exception(message, cause)
 

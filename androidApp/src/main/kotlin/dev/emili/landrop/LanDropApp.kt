@@ -16,6 +16,7 @@ sealed interface SyncStatus {
     data class Synced(val at: Long) : SyncStatus
     data object Unreachable : SyncStatus
     data object Unauthorized : SyncStatus
+    data object IdentityChanged : SyncStatus
     data class Failed(val message: String) : SyncStatus
 }
 

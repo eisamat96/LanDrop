@@ -19,7 +19,13 @@ fun sha256Hex(s: String): String =
  * One pairing code at a time, valid for [ttlMs] while the QR window is open, and single use.
  * The code only travels inside the QR, so it can be long (128 bits).
  */
-class PairingManager(private val ttlMs: Long = 5 * 60_000, private val now: () -> Long = System::currentTimeMillis) {
+class PairingManager(
+    private val ttlMs: Long = 5 * 60_000,
+    private val now: () -> Long = System::currentTimeMillis,
+    private val audit: AuditSink = NoAudit,
+) {
+    enum class Result { OK, NO_WINDOW, EXPIRED, WRONG_CODE }
+
     private data class Active(val code: String, val expiresAt: Long)
 
     private val active = MutableStateFlow<Active?>(null)
@@ -28,19 +34,29 @@ class PairingManager(private val ttlMs: Long = 5 * 60_000, private val now: () -
     val paired = _paired.asSharedFlow()
 
     @Synchronized
-    fun start(): String = randomToken(16).also { active.value = Active(it, now() + ttlMs) }
+    fun start(): String = randomToken(16).also {
+        active.value = Active(it, now() + ttlMs)
+        audit.event("pair.window", "state" to "open")
+    }
 
     @Synchronized
-    fun cancel() { active.value = null }
+    fun cancel() {
+        if (active.value != null) audit.event("pair.window", "state" to "closed")
+        active.value = null
+    }
+
+    /** False means a pairing request can be refused without even reading it. */
+    @Synchronized
+    fun isOpen(): Boolean = active.value != null
 
     /** Constant-time check; consumes the code on success. */
     @Synchronized
-    fun consume(code: String): Boolean {
-        val current = active.value ?: return false
-        if (now() > current.expiresAt) { active.value = null; return false }
-        val ok = MessageDigest.isEqual(current.code.toByteArray(), code.toByteArray())
-        if (ok) active.value = null
-        return ok
+    fun consume(code: String): Result {
+        val current = active.value ?: return Result.NO_WINDOW
+        if (now() > current.expiresAt) { active.value = null; return Result.EXPIRED }
+        if (!MessageDigest.isEqual(current.code.toByteArray(), code.toByteArray())) return Result.WRONG_CODE
+        active.value = null
+        return Result.OK
     }
 
     fun notifyPaired(name: String) { _paired.tryEmit(name) }

@@ -77,6 +77,8 @@ import dev.emili.landrop.ui.MenuEntry
 import java.awt.datatransfer.DataFlavor
 import java.awt.image.BufferedImage
 import java.io.File
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlin.system.exitProcess
 
 fun dataDir(): File {
@@ -99,10 +101,23 @@ private const val USAGE = """Usage: landrop [--hidden]
        landrop --send <text>          queue text for the phone
        landrop --send-file <path>...  queue files or folders (zipped) for the phone
        landrop --send-clipboard       queue the clipboard (text, link or copied files); bind it to a shortcut
-       landrop --pair-link            print a one-time pairing link (for phones that can't scan)"""
+       landrop --pair-link            print a one-time pairing link (for phones that can't scan)
+       landrop --rotate-identity      new certificate; unpairs every phone (asks first)
+       landrop --audit [--since 7d|12h|30m|all] [--ip <address>] [--event <name>] [--json]
+                                      print the audit log (last 7 days by default)"""
 
 fun main(args: Array<String>) {
     if ("--help" in args || "-h" in args) { println(USAGE); return }
+    if ("--audit" in args) {
+        val query = AuditQuery.parse(args.dropWhile { it != "--audit" }.drop(1))
+        if (query == null) { System.err.println(USAGE); exitProcess(2) }
+        query.lines(File(dataDir(), AUDIT_DIR)).forEach(::println)
+        return
+    }
+    if ("--rotate-identity" in args) {
+        print("This creates a new certificate and unpairs every phone. Continue? [y/N] ")
+        if (readlnOrNull()?.trim()?.lowercase() != "y") { println("Nothing changed."); return }
+    }
     val bus = SessionBus.connect()
     lateinit var app: DesktopApp
     val control = object : LanDropControl {
@@ -111,6 +126,7 @@ fun main(args: Array<String>) {
         override fun SendFiles(paths: List<String>) = app.sendFiles(paths.map(::File))
         override fun SendClipboard() = app.sendClipboardWithNotice()
         override fun PairingLink(): String = app.pairingLink(app.pairing.start()).toUri()
+        override fun RotateIdentity(): Boolean = runBlocking { app.rotateIdentity() }
         override fun getObjectPath() = SessionBus.CONTROL_PATH
     }
     val running = bus?.claimSingleInstance(control)
@@ -190,6 +206,7 @@ private fun runCommand(control: LanDropControl, command: String?, args: Array<St
         "--send-file" -> control.SendFiles(rest.map { File(it).absolutePath })
         "--send-clipboard" -> control.SendClipboard()
         "--pair-link" -> println(control.PairingLink())
+        "--rotate-identity" -> println(if (control.RotateIdentity()) "Identity renewed. Pair your phone again." else "Failed: nothing changed.")
         else -> { System.err.println(USAGE); exitProcess(2) }
     }
     return true
@@ -207,9 +224,12 @@ private fun DesktopScreen(app: DesktopApp) {
     var dragging by remember { mutableStateOf(false) }
 
     val waiting = items.count { it.direction == Direction.OUT && !it.delivered }
-    val banner = message ?: dev.emili.landrop.core.incomingBanner(transfers) ?: when {
+    val auditError by app.audit.error.collectAsState()
+    val identity by app.identityFlow.collectAsState()
+    val banner = auditError ?: message ?: dev.emili.landrop.core.incomingBanner(transfers) ?: when {
         peers.isEmpty() -> "No phone paired yet. Click the QR icon to pair one."
         waiting > 0 -> "$waiting waiting for ${peers.last().name}: it picks them up when you open LanDrop there, tap the tile, or within ~15 min on Wi-Fi."
+        identity.isWeak -> "This computer's certificate uses old cryptography. Renew it in Devices and settings (you'll pair the phone again)."
         else -> null
     }
 
@@ -309,7 +329,23 @@ private fun DevicesDialog(app: DesktopApp, peers: List<dev.emili.landrop.core.db
     var autostart by remember { mutableStateOf(Autostart.enabled) }
     val currentName by app.name.collectAsState()
     var nameField by remember { mutableStateOf(currentName) }
+    val identity by app.identityFlow.collectAsState()
+    var confirmRenew by remember { mutableStateOf(false) }
     val close = { app.rename(nameField); onDismiss() }
+    if (confirmRenew) {
+        AlertDialog(
+            onDismissRequest = { confirmRenew = false },
+            title = { Text("Renew identity?") },
+            text = { Text("Creates a new certificate and unpairs every phone. You'll scan a new QR right after. The old certificate is kept as a backup.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRenew = false
+                    app.scope.launch { if (app.rotateIdentity()) { app.devicesOpen.value = false; app.pairingOpen.value = true } }
+                }) { Text("Renew") }
+            },
+            dismissButton = { TextButton(onClick = { confirmRenew = false }) { Text("Cancel") } },
+        )
+    }
     AlertDialog(
         onDismissRequest = close,
         title = { Text("Devices and settings") },
@@ -357,9 +393,13 @@ private fun DevicesDialog(app: DesktopApp, peers: List<dev.emili.landrop.core.db
                     Switch(checked = autoClean, onCheckedChange = app::setAutoClean)
                 }
                 Text("Received files: ${app.inbox}", style = MaterialTheme.typography.labelSmall)
-                Text("Port ${app.port} · certificate SHA-256", style = MaterialTheme.typography.labelSmall)
+                Text("Port ${app.port} · ${identity.keyType} · certificate SHA-256", style = MaterialTheme.typography.labelSmall)
                 SelectionContainer {
-                    Text(app.identity.fingerprint.chunked(4).joinToString(" "), style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
+                    Text(identity.fingerprint.chunked(4).joinToString(" "), style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { confirmRenew = true }) { Text("Renew identity") }
+                    OutlinedButton(onClick = app::openAuditLog) { Text("Open audit log") }
                 }
             }
         },

@@ -33,7 +33,7 @@ fun isLocalPeer(address: InetAddress, localV6Prefixes: Set<String>): Boolean {
 }
 
 /** ::ffff:192.168.1.5 → 192.168.1.5 (dual-stack sockets report IPv4 clients this way). */
-private fun unmapped(a: InetAddress): InetAddress {
+internal fun unmapped(a: InetAddress): InetAddress {
     if (a !is Inet6Address) return a
     val b = a.address
     val mapped = (0 until 10).all { b[it].toInt() == 0 } && b[10].toInt() == -1 && b[11].toInt() == -1
@@ -43,7 +43,7 @@ private fun unmapped(a: InetAddress): InetAddress {
 fun prefix64(a: Inet6Address): String = a.address.copyOfRange(0, 8).joinToString("") { "%02x".format(it) }
 
 /** /64 prefixes of this machine's global IPv6 addresses (re-read periodically: they can change). */
-private object LocalPrefixes {
+internal object LocalPrefixes {
     @Volatile private var cached: Set<String> = emptySet()
     @Volatile private var readAt = 0L
 

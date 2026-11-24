@@ -60,6 +60,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                     is SyncResult.Done -> SyncStatus.Synced(System.currentTimeMillis())
                     SyncResult.Unreachable -> SyncStatus.Unreachable
                     SyncResult.Unauthorized -> SyncStatus.Unauthorized
+                    SyncResult.IdentityChanged -> SyncStatus.IdentityChanged
                     SyncResult.NotPaired -> SyncStatus.Idle
                 }
             },
@@ -74,6 +75,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                 r is SyncResult.Done && r.sent > 0 -> "Sent ${r.sent} to $desktop"
                 r == SyncResult.Unreachable -> if (pending > 0) "$desktop not reachable. $pending waiting, sent when you're on the same Wi-Fi" else "$desktop not reachable"
                 r == SyncResult.Unauthorized -> "$desktop revoked this phone. Pair again"
+                r == SyncResult.IdentityChanged -> "$desktop's identity changed. If you renewed it, pair again"
                 else -> null
             }
             text?.let { Handler(Looper.getMainLooper()).post { Toast.makeText(applicationContext, it, Toast.LENGTH_LONG).show() } }

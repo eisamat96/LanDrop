@@ -18,6 +18,9 @@ import javax.net.ssl.X509TrustManager
 fun sha256Fingerprint(der: ByteArray): String =
     MessageDigest.getInstance("SHA-256").digest(der).joinToString("") { "%02x".format(it) }
 
+/** Something answered with TLS, but it isn't the paired desktop (or the desktop renewed its identity). */
+class PinMismatchException : CertificateException("Certificate pin mismatch")
+
 /**
  * Trusts exactly one certificate: the desktop's self-signed leaf, identified by its SHA-256.
  * No CA chain is involved, so hostname checks are pointless (we connect by IP); the pin is the identity.
@@ -28,7 +31,7 @@ class PinnedTrustManager(pin: String) : X509TrustManager {
     override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
         val leaf = chain?.firstOrNull() ?: throw CertificateException("Empty certificate chain")
         val actual = sha256Fingerprint(leaf.encoded).toByteArray()
-        if (!MessageDigest.isEqual(actual, pin)) throw CertificateException("Certificate pin mismatch")
+        if (!MessageDigest.isEqual(actual, pin)) throw PinMismatchException()
     }
 
     override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) =

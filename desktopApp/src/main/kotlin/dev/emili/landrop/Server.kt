@@ -20,17 +20,26 @@ import dev.emili.landrop.core.net.LanDropJson
 import dev.emili.landrop.core.sanitizeFileName
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.application.Application
+import io.ktor.server.application.ApplicationCall
+import io.ktor.server.application.ApplicationCallPipeline
+import io.ktor.server.application.call
 import io.ktor.server.application.install
 import io.ktor.server.engine.EmbeddedServer
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.engine.sslConnector
 import io.ktor.server.netty.Netty
+import io.ktor.server.plugins.PayloadTooLargeException
+import io.ktor.server.plugins.bodylimit.RequestBodyLimit
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.server.request.httpMethod
+import io.ktor.server.request.path
 import io.ktor.server.request.receive
 import io.ktor.server.request.receiveStream
+import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondOutputStream
 import io.ktor.server.routing.RoutingCall
@@ -38,11 +47,13 @@ import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.put
 import io.ktor.server.routing.routing
+import io.ktor.util.AttributeKey
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.security.MessageDigest
 import java.util.UUID
 
 private val log = Logger.withTag("Server")
@@ -62,7 +73,32 @@ class ServerContext(
     val waitTimeoutMs: Long = WAIT_TIMEOUT_MS,
     /** Which client addresses may connect; tests override it. Null = the real local-network check. */
     val allowPeer: ((java.net.InetAddress) -> Boolean)? = null,
-)
+    val audit: AuditSink = NoAudit,
+    /** Uploads that would leave less than this free are refused. */
+    val minFreeBytes: Long = 1024L * 1024 * 1024,
+    val freeBytes: (File) -> Long = { it.usableSpace },
+) {
+    /** Set by [startServer]; null under `testApplication`, which has no sockets. */
+    internal var connections: ConnectionGuard? = null
+
+    internal fun allowed(address: java.net.InetAddress): Boolean =
+        allowPeer?.invoke(address) ?: isLocalPeer(address, LocalPrefixes.get())
+}
+
+/** Largest request body each route reads. Nothing else takes a body. */
+object BodyLimits {
+    const val PAIR = 4L * 1024
+    const val ACK = 256L * 1024
+    const val ITEMS = 1024L * 1024
+
+    fun forPath(method: HttpMethod, path: String): Long = when {
+        method == HttpMethod.Post && path == "/pair" -> PAIR
+        method == HttpMethod.Post && path == "/ack" -> ACK
+        method == HttpMethod.Post && path == "/items" -> ITEMS
+        method == HttpMethod.Put && path.startsWith("/files/") -> Long.MAX_VALUE // authenticated, checked against free disk space
+        else -> 0
+    }
+}
 
 typealias LanDropServer = EmbeddedServer<*, *>
 
@@ -70,6 +106,8 @@ typealias LanDropServer = EmbeddedServer<*, *>
 fun startServer(identity: Identity, port: Int, context: ServerContext): LanDropServer = embeddedServer(
     Netty,
     configure = {
+        enableHttp2 = false // not used: less code reachable before authentication
+        ConnectionGuard(context.audit, context::allowed, context.now).also { context.connections = it }.install(this)
         sslConnector(
             keyStore = identity.keyStore,
             keyAlias = Identity.ALIAS,
@@ -78,27 +116,36 @@ fun startServer(identity: Identity, port: Int, context: ServerContext): LanDropS
         ) {
             this.port = port
             host = "0.0.0.0"
+            enabledProtocols = listOf("TLSv1.3") // every supported phone (Android 10+) has it
         }
     },
     module = { landropModule(context) },
 ).start(wait = false)
 
 fun Application.landropModule(ctx: ServerContext) {
-    if (ctx.allowPeer != null) localOnly(ctx.allowPeer) else localOnly()
+    auditRequests(ctx)
+    localOnly(ctx::allowed) // second layer: ConnectionGuard already closed these before TLS
+    install(RequestBodyLimit) { bodyLimit { call -> BodyLimits.forPath(call.request.httpMethod, call.request.path()) } }
     install(ContentNegotiation) { json(LanDropJson) }
     routing {
         post("/pair") {
-            val request = call.receive<PairRequest>()
-            if (!ctx.pairing.consume(request.code)) {
+            suspend fun reject(reason: PairingManager.Result) {
                 log.w { "Rejected pairing attempt" }
-                return@post call.respond(HttpStatusCode.Forbidden)
+                ctx.audit.event("pair.rejected", "ip" to call.clientIp, "reason" to reason.name.lowercase())
+                call.refuse(HttpStatusCode.Forbidden, ctx)
             }
+            // Nobody asked to pair: refuse before reading anything from a stranger
+            if (!ctx.pairing.isOpen()) return@post reject(PairingManager.Result.NO_WINDOW)
+            val request = call.receive<PairRequest>()
+            val result = ctx.pairing.consume(request.code)
+            if (result != PairingManager.Result.OK) return@post reject(result)
             val token = randomToken()
             val name = request.deviceName.take(64).ifBlank { "Phone" }
             // Same install pairing again: replace its entry (new token) instead of adding a duplicate
             val id = request.deviceId?.takeIf { runCatching { UUID.fromString(it) }.isSuccess } ?: UUID.randomUUID().toString()
             ctx.db.peers().upsert(PeerEntity(id = id, name = name, token = sha256Hex(token), pairedAt = ctx.now()))
             log.i { "Paired with $name" }
+            ctx.audit.event("pair.ok", "ip" to call.clientIp, "peer" to name, "peerId" to id)
             ctx.pairing.notifyPaired(name)
             call.respond(PairResponse(token, ctx.desktopName()))
         }
@@ -106,6 +153,7 @@ fun Application.landropModule(ctx: ServerContext) {
             call.withPeer(ctx) { peer ->
                 ctx.db.peers().delete(peer)
                 log.i { "${peer.name} unpaired itself" }
+                ctx.audit.event("unpair", "by" to "phone", "ip" to call.clientIp, "peer" to peer.name, "peerId" to peer.id)
                 call.respond(HttpStatusCode.NoContent)
             }
         }
@@ -134,11 +182,14 @@ fun Application.landropModule(ctx: ServerContext) {
             }
         }
         get("/files/{id}") {
-            call.withPeer(ctx) {
+            call.withPeer(ctx) { peer ->
                 val item = ctx.db.items().get(call.parameters["id"].orEmpty())
                 val file = item?.takeIf { it.direction == Direction.OUT && it.kind == Kind.FILE }?.localPath?.let(::File)
                 if (file == null || !file.isFile) return@withPeer call.respond(HttpStatusCode.NotFound)
                 val total = file.length()
+                val digest = sha256()
+                var sentBytes = 0L
+                var done = false
                 try {
                     call.respondOutputStream(ContentType.Application.OctetStream, contentLength = total) {
                         file.inputStream().use { input ->
@@ -148,20 +199,39 @@ fun Application.landropModule(ctx: ServerContext) {
                                 val n = input.read(buffer)
                                 if (n < 0) break
                                 write(buffer, 0, n)
+                                digest.update(buffer, 0, n)
                                 sent += n
+                                sentBytes = sent
                                 ctx.transfers.progress(item.id, file.name, sent, total, incoming = false)
                             }
                         }
                     }
+                    done = true
                 } finally {
                     ctx.transfers.finished(item.id)
+                    if (done) {
+                        ctx.audit.event(
+                            "file.sent", "ip" to call.clientIp, "peer" to peer.name, "item" to item.id, "name" to item.fileName,
+                            "path" to file.path, "size" to sentBytes, "sha256" to digest.hex(),
+                        )
+                    } else {
+                        ctx.audit.event(
+                            "file.failed", "ip" to call.clientIp, "peer" to peer.name, "item" to item.id, "name" to item.fileName,
+                            "direction" to "out", "bytes" to sentBytes,
+                        )
+                    }
                 }
             }
         }
         post("/ack") {
-            call.withPeer(ctx) {
+            call.withPeer(ctx) { peer ->
                 val ids = call.receive<AckRequest>().ids
+                val acked = ids.distinct().mapNotNull { ctx.db.items().get(it) }.filter { it.direction == Direction.OUT && !it.delivered }
                 ctx.db.items().markDelivered(ids, ctx.now())
+                acked.forEach {
+                    val event = if (it.kind == Kind.FILE) "file.acked" else "text.acked"
+                    ctx.audit.event(event, "ip" to call.clientIp, "peer" to peer.name, "item" to it.id, "name" to it.fileName)
+                }
                 call.respond(HttpStatusCode.NoContent)
             }
         }
@@ -170,7 +240,13 @@ fun Application.landropModule(ctx: ServerContext) {
                 val dto = call.receive<ItemDto>()
                 if (dto.kind == Kind.FILE || dto.text.isNullOrEmpty()) return@withPeer call.respond(HttpStatusCode.BadRequest)
                 val item = dto.toIncoming(peer.name, null, ctx.now())
-                if (ctx.db.items().insert(item) != -1L) ctx.onReceived(item)
+                if (ctx.db.items().insert(item) != -1L) {
+                    ctx.audit.event(
+                        "text.received", "ip" to call.clientIp, "peer" to peer.name, "item" to item.id,
+                        "kind" to item.kind.name, "length" to item.text?.length,
+                    )
+                    ctx.onReceived(item)
+                }
                 call.respond(HttpStatusCode.NoContent)
             }
         }
@@ -183,15 +259,27 @@ fun Application.landropModule(ctx: ServerContext) {
                 val mime = call.request.queryParameters["mime"]
                 val createdAt = call.request.queryParameters["createdAt"]?.toLongOrNull() ?: ctx.now()
                 val total = call.request.headers[HttpHeaders.ContentLength]?.toLongOrNull()
-                val target = try {
+                val result = try {
                     withContext(Dispatchers.IO) {
-                        receiveToInbox(call, ctx.inbox, id, name) { ctx.transfers.progress(id, name, it, total, incoming = true) }
+                        receiveToInbox(call, ctx, id, name, total) { ctx.transfers.progress(id, name, it, total, incoming = true) }
                     }
+                } catch (e: Exception) {
+                    ctx.audit.event(
+                        "file.failed", "ip" to call.clientIp, "peer" to peer.name, "item" to id, "name" to name,
+                        "direction" to "in", "size" to total, "error" to e::class.simpleName,
+                    )
+                    if (e is DiskFullException) return@withPeer call.refuse(HttpStatusCode.InsufficientStorage, ctx)
+                    throw e
                 } finally {
                     ctx.transfers.finished(id)
                 }
+                val target = result.file
                 val item = ItemDto(id, createdAt, Kind.FILE, fileName = target.name, mime = mime, size = target.length())
                     .toIncoming(peer.name, target.absolutePath, ctx.now())
+                ctx.audit.event(
+                    "file.received", "ip" to call.clientIp, "peer" to peer.name, "item" to id, "name" to target.name,
+                    "path" to target.absolutePath, "size" to item.size, "sha256" to result.sha256,
+                )
                 if (ctx.db.items().insert(item) != -1L) ctx.onReceived(item)
                 call.respond(HttpStatusCode.NoContent)
             }
@@ -199,33 +287,96 @@ fun Application.landropModule(ctx: ServerContext) {
     }
 }
 
+/** One `request` event per call. Successful `/ping` and `/wait` are only counted: the phone polls them. */
+private fun Application.auditRequests(ctx: ServerContext) {
+    intercept(ApplicationCallPipeline.Monitoring) {
+        val started = ctx.now()
+        val conn = ctx.connections?.find(call.clientIp, call.request.local.remotePort)
+        conn?.requests?.incrementAndGet()
+        var error: Throwable? = null
+        try {
+            proceed()
+        } catch (e: Throwable) {
+            error = e
+            if (generateSequence(e) { it.cause }.none { it is PayloadTooLargeException }) throw e
+            // Ours to answer: content negotiation may have wrapped it in something that maps to another status
+            if (!call.response.isCommitted) call.refuse(HttpStatusCode.PayloadTooLarge, ctx)
+        } finally {
+            val path = call.request.path() // no query string
+            val status = call.response.status()?.value
+            if (status == HttpStatusCode.PayloadTooLarge.value) {
+                ctx.audit.event("limit.exceeded", "ip" to call.clientIp, "path" to path, "limit" to BodyLimits.forPath(call.request.httpMethod, path))
+            }
+            val poll = path == "/ping" || path == "/wait"
+            if (!(poll && status == HttpStatusCode.OK.value)) {
+                val peer = call.attributes.getOrNull(PEER)
+                ctx.audit.event(
+                    "request", "conn" to conn?.id, "ip" to call.clientIp, "method" to call.request.httpMethod.value, "path" to path,
+                    "status" to status, "peer" to peer?.name, "peerId" to peer?.id,
+                    "bytes" to call.request.headers[HttpHeaders.ContentLength]?.toLongOrNull(), "ms" to ctx.now() - started,
+                    "error" to error?.let { it::class.simpleName },
+                )
+            }
+        }
+    }
+}
+
+/** Refuses without reading the body, so the connection must end: otherwise the sender blocks on a full socket. */
+private suspend fun ApplicationCall.refuse(status: HttpStatusCode, ctx: ServerContext) {
+    response.header(HttpHeaders.Connection, "close")
+    respond(status)
+    if (request.httpMethod != HttpMethod.Get) ctx.connections?.find(clientIp, request.local.remotePort)?.closeSoon()
+}
+
+private val PEER = AttributeKey<PeerEntity>("landrop.peer")
+private val ApplicationCall.clientIp: String get() = ConnectionGuard.canonical(request.local.remoteAddress)
+
+private fun sha256(): MessageDigest = MessageDigest.getInstance("SHA-256")
+private fun MessageDigest.hex(): String = digest().joinToString("") { "%02x".format(it) }
+
+private class DiskFullException : Exception("Not enough free space")
+private class Received(val file: File, val sha256: String)
+
 /** Streams the body to a `.part` file, then renames it to a free name. A broken upload leaves nothing behind. */
-private suspend fun receiveToInbox(call: RoutingCall, inbox: File, id: String, name: String, onProgress: (Long) -> Unit): File {
+private suspend fun receiveToInbox(
+    call: RoutingCall, ctx: ServerContext, id: String, name: String, total: Long?, onProgress: (Long) -> Unit,
+): Received {
+    val inbox = ctx.inbox
     inbox.mkdirs()
+    if (ctx.freeBytes(inbox) - (total ?: 0).coerceAtLeast(0) < ctx.minFreeBytes) throw DiskFullException()
     val part = File(inbox, ".landrop-$id.part")
+    val digest = sha256()
     try {
         call.receiveStream().use { input ->
             part.outputStream().use { out ->
                 val buffer = ByteArray(64 * 1024)
                 var received = 0L
+                var nextCheck = DISK_CHECK_BYTES
                 while (true) {
                     val n = input.read(buffer)
                     if (n < 0) break
                     out.write(buffer, 0, n)
+                    digest.update(buffer, 0, n)
                     received += n
+                    if (received >= nextCheck) { // the declared size can be missing or wrong
+                        nextCheck += DISK_CHECK_BYTES
+                        if (ctx.freeBytes(inbox) < ctx.minFreeBytes) throw DiskFullException()
+                    }
                     onProgress(received)
                 }
+                if (total != null && received != total) error("Incomplete upload: $received of $total bytes")
             }
         }
-        synchronized(inbox) {
-            val target = freeName(inbox, name)
-            if (!part.renameTo(target)) error("Could not move upload into $inbox")
-            return target
+        val target = synchronized(inbox) {
+            freeName(inbox, name).also { if (!part.renameTo(it)) error("Could not move upload into $inbox") }
         }
+        return Received(target, digest.hex())
     } finally {
         part.delete()
     }
 }
+
+private const val DISK_CHECK_BYTES = 16L * 1024 * 1024
 
 /** `photo.jpg`, then `photo (1).jpg`, `photo (2).jpg`… */
 fun freeName(dir: File, name: String): File {
@@ -240,7 +391,11 @@ fun freeName(dir: File, name: String): File {
 private suspend fun RoutingCall.withPeer(ctx: ServerContext, block: suspend (PeerEntity) -> Unit) {
     val token = request.headers[HttpHeaders.Authorization]?.removePrefix("Bearer ")?.trim()
     val peer = token?.takeIf { it.isNotEmpty() }?.let { ctx.db.peers().byToken(sha256Hex(it)) }
-    if (peer == null) return respond(HttpStatusCode.Unauthorized)
+    if (peer == null) {
+        ctx.audit.event("auth.failed", "ip" to clientIp, "path" to request.path(), "reason" to if (token.isNullOrEmpty()) "no token" else "unknown token")
+        return refuse(HttpStatusCode.Unauthorized, ctx)
+    }
+    attributes.put(PEER, peer)
     ctx.db.peers().seen(peer.id, request.local.remoteAddress, ctx.now())
     block(peer)
 }

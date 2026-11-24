@@ -218,22 +218,17 @@ class EndToEndTest {
         assertTrue(phoneDb.items().observeAllOnce().any { it.text == "arrives by itself" })
     }
 
-    @Test fun nonLocalClientsAreRefused() = runBlocking {
-        val otherPort = port + 1
-        val strict = startServer(identity, otherPort, ServerContext({ "desk" }, desktopDb, pairing, inbox, allowPeer = { false }))
+    @Test fun renewedIdentityIsReportedNotTrusted() = runBlocking {
+        paired()
+        server.stop(0, 0)
+        val fresh = Identity.rotate(File(tmp, "desktop"), "test")
+        val again = startServer(fresh, port, ServerContext({ deskName }, desktopDb, pairing, inbox))
         try {
-            pinnedHttpClient(identity.fingerprint).use { client ->
-                val e = assertFails { client.get("https://127.0.0.1:$otherPort/ping") }
-                assertEquals(HttpStatusCode.Forbidden, (e as ClientRequestException).response.status)
-                // Pairing is refused too, even with a valid code
-                val code = pairing.start()
-                val pair = assertFails { SyncEngine(createInMemoryDatabase(), phoneFiles).pair(link(code).copy(port = otherPort), "Remote") }
-                assertIs<PairingException>(pair)
-            }
+            assertEquals(SyncResult.IdentityChanged, phone.syncNow())
+            assertEquals(identity.fingerprint, phone.desktop()!!.fingerprint, "the pin never changes by itself")
         } finally {
-            strict.stop(100, 500)
+            again.stop(0, 0)
         }
-        Unit
     }
 
     @Test fun pingReportsName() = runBlocking {

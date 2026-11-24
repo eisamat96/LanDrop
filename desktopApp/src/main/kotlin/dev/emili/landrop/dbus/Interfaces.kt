@@ -114,4 +114,6 @@ interface LanDropControl : DBusInterface {
     fun SendClipboard()
     /** Starts a pairing window (5 min, single use) and returns the landrop://pair link. */
     fun PairingLink(): String
+    /** New certificate; unpairs every phone. False if it failed and nothing changed. */
+    fun RotateIdentity(): Boolean
 }
