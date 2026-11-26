@@ -60,3 +60,7 @@ const val WAIT_TIMEOUT_MS = 25_000L
 
 @Serializable
 data class AckRequest(val ids: List<String>)
+
+/** Answer to `GET /files/{id}/upload`: bytes of an interrupted upload the desktop kept, to resume from (0 = start over). */
+@Serializable
+data class UploadStatus(val received: Long)

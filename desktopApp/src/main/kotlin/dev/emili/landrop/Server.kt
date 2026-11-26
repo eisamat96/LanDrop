@@ -10,6 +10,7 @@ import dev.emili.landrop.core.PairResponse
 import dev.emili.landrop.core.PingResponse
 import dev.emili.landrop.core.PushTokenRequest
 import dev.emili.landrop.core.TransferTracker
+import dev.emili.landrop.core.UploadStatus
 import dev.emili.landrop.core.WAIT_TIMEOUT_MS
 import dev.emili.landrop.core.WaitResponse
 import dev.emili.landrop.core.db.Direction
@@ -17,6 +18,7 @@ import dev.emili.landrop.core.db.ItemEntity
 import dev.emili.landrop.core.db.LanDropDatabase
 import dev.emili.landrop.core.db.PeerEntity
 import dev.emili.landrop.core.db.toIncoming
+import dev.emili.landrop.core.net.IO_BUFFER
 import dev.emili.landrop.core.net.LanDropJson
 import dev.emili.landrop.core.sanitizeFileName
 import io.ktor.http.ContentType
@@ -54,6 +56,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.UUID
 
@@ -212,14 +216,26 @@ fun Application.landropModule(ctx: ServerContext) {
                 val file = item?.takeIf { it.direction == Direction.OUT && it.kind == Kind.FILE }?.localPath?.let(::File)
                 if (file == null || !file.isFile) return@withPeer call.respond(HttpStatusCode.NotFound)
                 val total = file.length()
+                // Resume: only the simple open-ended form the phone sends ("bytes=N-"); anything else gets the whole file
+                val from = call.request.headers[HttpHeaders.Range]?.let { RANGE.matchEntire(it.trim()) }?.groupValues?.get(1)?.toLongOrNull()
+                if (from != null && from >= total) {
+                    call.response.header(HttpHeaders.ContentRange, "bytes */$total")
+                    return@withPeer call.respond(HttpStatusCode.RequestedRangeNotSatisfiable)
+                }
+                val start = from ?: 0L
                 val digest = sha256()
                 var sentBytes = 0L
                 var done = false
                 try {
-                    call.respondOutputStream(ContentType.Application.OctetStream, contentLength = total) {
+                    call.response.header(HttpHeaders.AcceptRanges, "bytes")
+                    if (start > 0) call.response.header(HttpHeaders.ContentRange, "bytes $start-${total - 1}/$total")
+                    val status = if (start > 0) HttpStatusCode.PartialContent else HttpStatusCode.OK
+                    call.respondOutputStream(ContentType.Application.OctetStream, status, contentLength = total - start) {
                         file.inputStream().use { input ->
-                            val buffer = ByteArray(64 * 1024)
-                            var sent = 0L
+                            val buffer = ByteArray(IO_BUFFER)
+                            // The audit log keeps the whole file's hash, also when resuming: hash the part the phone has
+                            digestPrefix(input, digest, start, buffer)
+                            var sent = start
                             while (true) {
                                 val n = input.read(buffer)
                                 if (n < 0) break
@@ -237,7 +253,7 @@ fun Application.landropModule(ctx: ServerContext) {
                     if (done) {
                         ctx.audit.event(
                             "file.sent", "ip" to call.clientIp, "peer" to peer.name, "item" to item.id, "name" to item.fileName,
-                            "path" to file.path, "size" to sentBytes, "sha256" to digest.hex(),
+                            "path" to file.path, "size" to sentBytes, "from" to start.takeIf { it > 0 }, "sha256" to digest.hex(),
                         )
                     } else {
                         ctx.audit.event(
@@ -275,6 +291,13 @@ fun Application.landropModule(ctx: ServerContext) {
                 call.respond(HttpStatusCode.NoContent)
             }
         }
+        get("/files/{id}/upload") {
+            call.withPeer(ctx) { _ ->
+                val id = call.parameters["id"].orEmpty()
+                runCatching { UUID.fromString(id) }.getOrNull() ?: return@withPeer call.respond(HttpStatusCode.BadRequest)
+                call.respond(UploadStatus(partFile(ctx.inbox, id).takeIf { it.isFile }?.length() ?: 0))
+            }
+        }
         put("/files/{id}") {
             call.withPeer(ctx) { peer ->
                 val id = call.parameters["id"].orEmpty()
@@ -283,10 +306,12 @@ fun Application.landropModule(ctx: ServerContext) {
                 val name = sanitizeFileName(call.request.queryParameters["name"])
                 val mime = call.request.queryParameters["mime"]
                 val createdAt = call.request.queryParameters["createdAt"]?.toLongOrNull() ?: ctx.now()
-                val total = call.request.headers[HttpHeaders.ContentLength]?.toLongOrNull()
+                val offset = call.request.queryParameters["offset"]?.toLongOrNull()?.takeIf { it >= 0 } ?: 0
+                val remaining = call.request.headers[HttpHeaders.ContentLength]?.toLongOrNull()
+                val total = remaining?.let { it + offset }
                 val result = try {
                     withContext(Dispatchers.IO) {
-                        receiveToInbox(call, ctx, id, name, total) { ctx.transfers.progress(id, name, it, total, incoming = true) }
+                        receiveToInbox(call, ctx, id, name, offset, remaining) { ctx.transfers.progress(id, name, it, total, incoming = true) }
                     }
                 } catch (e: Exception) {
                     ctx.audit.event(
@@ -294,6 +319,7 @@ fun Application.landropModule(ctx: ServerContext) {
                         "direction" to "in", "size" to total, "error" to e::class.simpleName,
                     )
                     if (e is DiskFullException) return@withPeer call.refuse(HttpStatusCode.InsufficientStorage, ctx)
+                    if (e is OffsetMismatchException) return@withPeer call.refuse(HttpStatusCode.Conflict, ctx)
                     throw e
                 } finally {
                     ctx.transfers.finished(id)
@@ -360,25 +386,43 @@ private fun sha256(): MessageDigest = MessageDigest.getInstance("SHA-256")
 private fun MessageDigest.hex(): String = digest().joinToString("") { "%02x".format(it) }
 
 private class DiskFullException : Exception("Not enough free space")
+private class OffsetMismatchException : Exception("Resume offset doesn't match the kept part")
 private class Received(val file: File, val sha256: String)
 
-/** Streams the body to a `.part` file, then renames it to a free name. A broken upload leaves nothing behind. */
+/**
+ * Streams the body to a `.part` file, then renames it to a free name. [offset] > 0 appends to the part an
+ * interrupted upload left (resume), which must be exactly that long. A network cut keeps the part for the
+ * phone's next try; anything else (full disk, bad request) leaves nothing behind.
+ */
 private suspend fun receiveToInbox(
-    call: RoutingCall, ctx: ServerContext, id: String, name: String, total: Long?, onProgress: (Long) -> Unit,
+    call: RoutingCall, ctx: ServerContext, id: String, name: String, offset: Long, remaining: Long?, onProgress: (Long) -> Unit,
 ): Received {
     val inbox = ctx.inbox
     inbox.mkdirs()
-    if (ctx.freeBytes(inbox) - (total ?: 0).coerceAtLeast(0) < ctx.minFreeBytes) throw DiskFullException()
-    val part = File(inbox, ".landrop-$id.part")
+    sweepStaleParts(inbox, ctx.now())
+    val part = partFile(inbox, id)
+    if (offset > 0 && (!part.isFile || part.length() != offset)) throw OffsetMismatchException()
+    if (ctx.freeBytes(inbox) - (remaining ?: 0).coerceAtLeast(0) < ctx.minFreeBytes) {
+        part.delete()
+        throw DiskFullException()
+    }
     val digest = sha256()
+    var keep = false
     try {
+        val buffer = ByteArray(IO_BUFFER)
+        if (offset > 0) part.inputStream().use { digestPrefix(it, digest, offset, buffer) }
+        else part.delete() // a stale part the phone chose not to resume
         call.receiveStream().use { input ->
-            part.outputStream().use { out ->
-                val buffer = ByteArray(64 * 1024)
+            FileOutputStream(part, offset > 0).use { out ->
                 var received = 0L
                 var nextCheck = DISK_CHECK_BYTES
                 while (true) {
-                    val n = input.read(buffer)
+                    val n = try {
+                        input.read(buffer)
+                    } catch (e: Throwable) {
+                        keep = true // the connection dropped (however the engine reports it): the phone resumes from what's on disk
+                        throw e
+                    }
                     if (n < 0) break
                     out.write(buffer, 0, n)
                     digest.update(buffer, 0, n)
@@ -387,9 +431,12 @@ private suspend fun receiveToInbox(
                         nextCheck += DISK_CHECK_BYTES
                         if (ctx.freeBytes(inbox) < ctx.minFreeBytes) throw DiskFullException()
                     }
-                    onProgress(received)
+                    onProgress(offset + received)
                 }
-                if (total != null && received != total) error("Incomplete upload: $received of $total bytes")
+                if (remaining != null && received != remaining) {
+                    keep = true
+                    error("Incomplete upload: $received of $remaining bytes")
+                }
             }
         }
         val target = synchronized(inbox) {
@@ -397,9 +444,34 @@ private suspend fun receiveToInbox(
         }
         return Received(target, digest.hex())
     } finally {
-        part.delete()
+        if (!keep) part.delete()
     }
 }
+
+/** Where an upload in progress (or interrupted) for item [id] is kept. Hidden, inside the inbox. */
+internal fun partFile(inbox: File, id: String) = File(inbox, ".landrop-$id.part")
+
+/** Interrupted uploads the phone never came back for. */
+private fun sweepStaleParts(inbox: File, now: Long) {
+    inbox.listFiles { f -> f.name.startsWith(".landrop-") && f.name.endsWith(".part") }
+        ?.filter { now - it.lastModified() > STALE_PART_MS }
+        ?.forEach { it.delete() }
+}
+
+private const val STALE_PART_MS = 3L * 24 * 60 * 60 * 1000
+
+/** Reads the first [count] bytes of [input] into [digest] (resumed transfers still log the whole file's hash). */
+private fun digestPrefix(input: java.io.InputStream, digest: MessageDigest, count: Long, buffer: ByteArray) {
+    var left = count
+    while (left > 0) {
+        val n = input.read(buffer, 0, minOf(buffer.size.toLong(), left).toInt())
+        if (n < 0) throw IOException("File shorter than $count bytes")
+        digest.update(buffer, 0, n)
+        left -= n
+    }
+}
+
+private val RANGE = Regex("""bytes=(\d+)-""")
 
 private const val DISK_CHECK_BYTES = 16L * 1024 * 1024
 

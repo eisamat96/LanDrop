@@ -9,6 +9,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Wi-Fi lock during big transfers (TransferLocks) -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <application
         android:name=".LanDropApp"
@@ -87,7 +89,7 @@
         <!-- Ask Play services to download the code scanner module at install time, not on first scan -->
         <meta-data android:name="com.google.mlkit.vision.DEPENDENCIES" android:value="barcode_ui" />
 
-        <!-- Expedited work runs as a foreground service on Android < 12 -->
+        <!-- Big transfers run as a foreground service (SyncWorker.keepRunning); expedited work too on Android < 12 -->
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync"

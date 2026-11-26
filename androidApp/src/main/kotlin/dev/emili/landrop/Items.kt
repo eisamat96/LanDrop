@@ -22,12 +22,12 @@ object Outgoing {
         app.db.items().insert(ItemEntity(UUID.randomUUID().toString(), System.currentTimeMillis(), Direction.OUT, classifyText(t), target(app), text = t))
     }
 
-    /** Copies each URI now (share grants end with the activity). Returns how many were queued. */
+    /** Prepares each URI now (share grants end with the activity: those get copied). Returns how many were queued. */
     suspend fun uris(app: LanDropApp, uris: List<Uri>): Int {
         val target = target(app)
         var n = 0
         for (uri in uris) {
-            val copied = runCatching { app.files.copyToOutbox(uri) }.getOrNull() ?: continue
+            val copied = runCatching { app.files.prepareOutgoing(uri) }.getOrNull() ?: continue
             val id = UUID.randomUUID().toString()
             if (copied.mime.startsWith("image/")) app.files.saveThumbnail(uri, id)
             app.db.items().insert(

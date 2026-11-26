@@ -23,22 +23,32 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 
-/** Where the phone keeps file bodies. Android: cache dir for outgoing, MediaStore for incoming. */
+/** Where the phone keeps file bodies. Android: cache copy or the picked document for outgoing, MediaStore for incoming. */
 interface FileStore {
-    fun openOutgoing(localPath: String): InputStream
+    /** Reads the outgoing file from byte [offset] on (upload resume). */
+    fun openOutgoing(localPath: String, offset: Long = 0): InputStream
     fun deleteOutgoing(localPath: String)
-    fun createIncoming(fileName: String, mime: String?): IncomingFile
+    /** The incoming file for item [itemId]: a new one, or the unfinished one an interrupted download left. */
+    fun createIncoming(itemId: String, fileName: String, mime: String?): IncomingFile
 }
 
 interface IncomingFile {
-    val output: OutputStream
+    /** Bytes already there from an interrupted download (0 for a new file). */
+    val existing: Long
+    /** Writes from byte [offset] on: [existing] appends, 0 starts over. */
+    fun open(offset: Long): OutputStream
     /** Makes the file visible and returns its location (stored as the item's localPath). */
     fun commit(): String
+    /** Deletes it, partial bytes included. */
     fun abort()
 }
+
+/** Files at least this big make the sync ask to keep running in the foreground (screen off, app closed). */
+const val LARGE_TRANSFER_BYTES = 8L * 1024 * 1024
 
 sealed interface SyncResult {
     data object NotPaired : SyncResult
@@ -118,7 +128,11 @@ class SyncEngine(
         db.peers().delete(peer)
     }
 
-    suspend fun syncNow(): SyncResult = mutex.withLock {
+    /**
+     * [onLargeTransfer] runs before each file of [LARGE_TRANSFER_BYTES] or more (or of unknown size) moves,
+     * with its name: Android uses it to become a foreground service and hold the Wi-Fi awake.
+     */
+    suspend fun syncNow(onLargeTransfer: suspend (name: String) -> Unit = {}): SyncResult = mutex.withLock {
         withContext(Dispatchers.IO) {
             val peer = desktop() ?: return@withContext SyncResult.NotPaired
             clientFactory(peer.fingerprint).use { client ->
@@ -126,8 +140,8 @@ class SyncEngine(
                 try {
                     val found = findDesktop(api, peer) ?: return@withContext SyncResult.Unreachable
                     val base = found.base
-                    val (sent, failed) = push(api, base, peer)
-                    val received = pull(api, base, peer)
+                    val (sent, failed) = push(api, base, peer, onLargeTransfer)
+                    val received = pull(api, base, peer, onLargeTransfer)
                     registerPush(api, found, peer)
                     SyncResult.Done(peer.name, sent, received, failed)
                 } catch (e: ClientRequestException) {
@@ -217,7 +231,7 @@ class SyncEngine(
         }
     }
 
-    private suspend fun push(api: LanDropApi, base: String, peer: PeerEntity): Pair<Int, Int> {
+    private suspend fun push(api: LanDropApi, base: String, peer: PeerEntity, onLarge: suspend (String) -> Unit): Pair<Int, Int> {
         var sent = 0
         var failed = 0
         for (item in db.items().pendingOut()) {
@@ -225,9 +239,20 @@ class SyncEngine(
                 if (item.kind == Kind.FILE) {
                     val path = item.localPath ?: error("File is gone")
                     val name = item.fileName ?: "file"
+                    if (isLarge(item.size)) onLarge(name)
+                    val size = item.size
+                    // Resume what an interrupted attempt left on the desktop, if it's a sane amount
+                    val kept = api.uploadStatus(base, item.id).takeIf { size != null && it in 1 until size } ?: 0
+                    suspend fun upload(offset: Long) =
+                        api.uploadFile(base, item.toDto(), offset, onProgress = { transfers.progress(item.id, name, it, size, incoming = false) }) {
+                            files.openOutgoing(path, it)
+                        }
                     try {
-                        api.uploadFile(base, item.toDto(), onProgress = { transfers.progress(item.id, name, it, item.size, incoming = false) }) {
-                            files.openOutgoing(path)
+                        try {
+                            upload(kept)
+                        } catch (e: ClientRequestException) {
+                            // The desktop's partial copy no longer matches (409): send it all again
+                            if (kept > 0 && e.response.status == HttpStatusCode.Conflict) upload(0) else throw e
                         }
                     } finally {
                         transfers.finished(item.id)
@@ -254,7 +279,7 @@ class SyncEngine(
         return sent to failed
     }
 
-    private suspend fun pull(api: LanDropApi, base: String, peer: PeerEntity): List<ItemEntity> {
+    private suspend fun pull(api: LanDropApi, base: String, peer: PeerEntity, onLarge: suspend (String) -> Unit): List<ItemEntity> {
         val received = mutableListOf<ItemEntity>()
         val acked = mutableListOf<String>()
         for (dto in api.outbox(base)) {
@@ -264,17 +289,24 @@ class SyncEngine(
             }
             try {
                 val location = if (dto.kind == Kind.FILE) {
-                    val incoming = files.createIncoming(dto.fileName ?: "file", dto.mime)
+                    val name = dto.fileName ?: "file"
+                    if (isLarge(dto.size)) onLarge(name)
+                    val incoming = files.createIncoming(dto.id, name, dto.mime)
                     try {
-                        val name = dto.fileName ?: "file"
+                        // Resume an interrupted download; anything odd (bigger than the file, unknown size) starts over
+                        val from = incoming.existing.takeIf { dto.size != null && it in 1 until dto.size!! } ?: 0
                         try {
-                            incoming.output.use { out ->
-                                api.download(base, dto.id, CountingOutputStream(out) { transfers.progress(dto.id, name, it, dto.size, incoming = true) })
+                            api.download(base, dto.id, from) { start ->
+                                CountingOutputStream(incoming.open(start), start) { transfers.progress(dto.id, name, it, dto.size, incoming = true) }
                             }
                         } finally {
                             transfers.finished(dto.id)
                         }
                         incoming.commit()
+                    } catch (e: CancellationException) {
+                        throw e // the sync was stopped: keep the partial file, the next sync resumes it
+                    } catch (e: IOException) {
+                        throw e // network cut: same
                     } catch (e: Throwable) {
                         runCatching { incoming.abort() }
                         throw e
@@ -303,4 +335,6 @@ private class IdentityChangedException : Exception()
 class PairingException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 /** IPv6 literals need brackets in URLs. */
+private fun isLarge(size: Long?) = size == null || size >= LARGE_TRANSFER_BYTES
+
 internal fun hostPort(host: String, port: Int) = if (':' in host) "[$host]:$port" else "$host:$port"

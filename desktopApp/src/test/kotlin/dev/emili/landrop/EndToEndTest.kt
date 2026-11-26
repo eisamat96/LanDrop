@@ -20,6 +20,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.io.File
+import java.io.FileOutputStream
 import java.net.ServerSocket
 import java.nio.file.Files
 import java.util.UUID
@@ -220,6 +221,42 @@ class EndToEndTest {
         assertTrue(desktopDb.items().pendingOut().isEmpty())
     }
 
+    @Test fun downloadResumesFromWhatThePhoneKept() = runBlocking {
+        paired()
+        val deskBytes = Random(3).nextBytes(9 * 1024 * 1024 + 7)
+        val deskFile = File(tmp, "big.zip").apply { writeBytes(deskBytes) }
+        desktopApp.queueFile(deskFile)
+        val id = desktopDb.items().pendingOut().single().id
+        // An earlier attempt got 1 MB + 3 bytes. Marker bytes, so the result shows the desktop really sent only the rest
+        val kept = ByteArray(1024 * 1024 + 3) { 0x5a }
+        phoneFiles.partOf(id).writeBytes(kept)
+        val large = mutableListOf<String>()
+
+        val r = assertIs<SyncResult.Done>(phone.syncNow(onLargeTransfer = { large += it }))
+        assertContentEquals(kept + deskBytes.copyOfRange(kept.size, deskBytes.size), File(r.received.single().localPath!!).readBytes())
+        assertEquals(listOf("big.zip"), large)
+        assertTrue(!phoneFiles.partOf(id).exists())
+    }
+
+    @Test fun uploadResumesFromWhatTheDesktopKept() = runBlocking {
+        paired()
+        val big = Random(4).nextBytes(9 * 1024 * 1024 + 11)
+        val phoneOut = File(tmp, "phone-big.bin").apply { writeBytes(big) }
+        val id = UUID.randomUUID().toString()
+        phoneDb.items().insert(
+            ItemEntity(id, 1, Direction.OUT, Kind.FILE, "desk", fileName = "big.bin", mime = "application/octet-stream", size = big.size.toLong(), localPath = phoneOut.absolutePath),
+        )
+        inbox.mkdirs()
+        val kept = ByteArray(2 * 1024 * 1024) { 0x5a }
+        partFile(inbox, id).writeBytes(kept)
+
+        val r = assertIs<SyncResult.Done>(phone.syncNow())
+        assertEquals(1, r.sent)
+        val stored = File(desktopDb.items().get(id)!!.localPath!!)
+        assertContentEquals(kept + big.copyOfRange(kept.size, big.size), stored.readBytes())
+        assertTrue(inbox.listFiles()!!.none { it.name.endsWith(".part") })
+    }
+
     @Test fun missingDesktopFileIsSkipped() = runBlocking {
         paired()
         val f = File(tmp, "gone.txt").apply { writeText("x") }
@@ -302,13 +339,15 @@ private class TestDesktop(private val db: dev.emili.landrop.core.db.LanDropDatab
 
 private class TempFileStore(private val dir: File) : FileStore {
     init { dir.mkdirs() }
-    override fun openOutgoing(localPath: String) = File(localPath).inputStream()
+    override fun openOutgoing(localPath: String, offset: Long) = File(localPath).inputStream().also { it.channel.position(offset) }
     override fun deleteOutgoing(localPath: String) { File(localPath).delete() }
-    override fun createIncoming(fileName: String, mime: String?): IncomingFile {
-        val part = File(dir, "${UUID.randomUUID()}.part")
-        val out = part.outputStream()
+    /** Like the MediaStore one: an interrupted download of the same item is picked up again. */
+    fun partOf(itemId: String) = File(dir, "$itemId.part")
+    override fun createIncoming(itemId: String, fileName: String, mime: String?): IncomingFile {
+        val part = partOf(itemId)
         return object : IncomingFile {
-            override val output = out
+            override val existing = if (part.isFile) part.length() else 0
+            override fun open(offset: Long) = FileOutputStream(part, offset > 0)
             override fun commit(): String = File(dir, fileName).also { part.renameTo(it) }.absolutePath
             override fun abort() { part.delete() }
         }

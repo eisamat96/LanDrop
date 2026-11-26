@@ -2,48 +2,94 @@ package dev.emili.landrop
 
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Environment
+import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import dev.emili.landrop.core.sanitizeFileName
 import dev.emili.landrop.core.sync.FileStore
 import dev.emili.landrop.core.sync.IncomingFile
 import java.io.File
+import java.io.FileInputStream
+import java.io.InputStream
 import java.util.UUID
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
-/** Outgoing files: private cache copies (share grants expire). Incoming: Downloads/LanDrop via MediaStore. */
+/**
+ * Outgoing files: the picked document itself when its permission can be kept, else a private cache copy
+ * (share grants expire). Incoming: Downloads/LanDrop via MediaStore, kept pending across interrupted downloads.
+ */
 class AndroidFileStore(private val context: Context) : FileStore {
     private val outbox = File(context.cacheDir, "outbox").apply { mkdirs() }
 
-    override fun openOutgoing(localPath: String) = File(localPath).inputStream()
+    /** Item id → MediaStore URI of a download that hasn't finished yet. */
+    private val partials = context.getSharedPreferences("incoming-partials", Context.MODE_PRIVATE)
+
+    override fun openOutgoing(localPath: String, offset: Long): InputStream {
+        if (!localPath.startsWith("content://")) return FileInputStream(File(localPath)).also { it.channel.position(offset) }
+        val resolver = context.contentResolver
+        val uri = localPath.toUri()
+        // A real file descriptor seeks; some providers only give a pipe, which has to be skipped through
+        resolver.openFileDescriptor(uri, "r")?.let { pfd ->
+            val stream = ParcelFileDescriptor.AutoCloseInputStream(pfd)
+            if (runCatching { stream.channel.position(offset) }.isSuccess) return stream
+            stream.close()
+        }
+        val stream = resolver.openInputStream(uri) ?: error("Cannot read $uri")
+        var left = offset
+        while (left > 0) {
+            val n = stream.skip(left)
+            if (n <= 0) { stream.close(); error("Cannot skip to $offset in $uri") }
+            left -= n
+        }
+        return stream
+    }
 
     override fun deleteOutgoing(localPath: String) {
+        if (localPath.startsWith("content://")) {
+            runCatching { context.contentResolver.releasePersistableUriPermission(localPath.toUri(), Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            return
+        }
         File(localPath).takeIf { it.parentFile == outbox }?.delete()
     }
 
-    override fun createIncoming(fileName: String, mime: String?): IncomingFile {
+    override fun createIncoming(itemId: String, fileName: String, mime: String?): IncomingFile {
         val resolver = context.contentResolver
-        val values = ContentValues().apply {
-            put(MediaStore.Downloads.DISPLAY_NAME, sanitizeFileName(fileName))
-            put(MediaStore.Downloads.MIME_TYPE, mime ?: "application/octet-stream")
-            put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/LanDrop")
-            put(MediaStore.Downloads.IS_PENDING, 1)
+        val kept = partials.getString(itemId, null)?.toUri()?.let { uri ->
+            // Gone if the user (or Android, after 7 days pending) deleted it
+            runCatching { resolver.openFileDescriptor(uri, "r")?.use { it.statSize } }.getOrNull()?.let { uri to it }
         }
-        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: error("MediaStore refused $fileName")
-        val output = resolver.openOutputStream(uri) ?: error("Cannot write $uri")
+        val uri = kept?.first ?: run {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, sanitizeFileName(fileName))
+                put(MediaStore.Downloads.MIME_TYPE, mime ?: "application/octet-stream")
+                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/LanDrop")
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: error("MediaStore refused $fileName")
+        }
+        partials.edit { putString(itemId, uri.toString()) }
         return object : IncomingFile {
-            override val output = output
+            override val existing = kept?.second?.coerceAtLeast(0) ?: 0
+            // "wa" appends to what's there; "wt" starts over
+            override fun open(offset: Long) = resolver.openOutputStream(uri, if (offset > 0) "wa" else "wt") ?: error("Cannot write $uri")
             override fun commit(): String {
                 resolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+                partials.edit { remove(itemId) }
                 return uri.toString()
             }
-            override fun abort() { resolver.delete(uri, null, null) }
+            override fun abort() {
+                resolver.delete(uri, null, null)
+                partials.edit { remove(itemId) }
+            }
         }
     }
 
@@ -97,21 +143,28 @@ class AndroidFileStore(private val context: Context) : FileStore {
         }
     }
 
-    /** Copies a shared/picked content URI into the outbox so it survives the share grant. */
-    fun copyToOutbox(uri: Uri): Copied {
+    /**
+     * Prepares a shared/picked content URI for sending. Picked documents keep a persistable read permission,
+     * so they're streamed from where they are; share-sheet grants end with the activity, so those are copied
+     * into the outbox first.
+     */
+    fun prepareOutgoing(uri: Uri): Copied {
         val resolver = context.contentResolver
         var name: String? = null
-        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-            if (c.moveToFirst()) name = c.getString(0)
+        var size: Long? = null
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+            if (c.moveToFirst()) {
+                name = c.getString(0)
+                size = if (c.isNull(1)) null else c.getLong(1)
+            }
         }
+        val fileName = sanitizeFileName(name ?: uri.lastPathSegment)
+        val mime = resolver.getType(uri) ?: "application/octet-stream"
+        val direct = size != null && runCatching { resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }.isSuccess
+        if (direct) return Copied(uri.toString(), fileName, size!!, mime)
         val target = File(outbox, UUID.randomUUID().toString())
-        resolver.openInputStream(uri)?.use { input -> target.outputStream().use { input.copyTo(it, 64 * 1024) } }
+        resolver.openInputStream(uri)?.use { input -> target.outputStream().use { input.copyTo(it, 1024 * 1024) } }
             ?: error("Cannot read $uri")
-        return Copied(
-            target.absolutePath,
-            sanitizeFileName(name ?: uri.lastPathSegment),
-            target.length(),
-            resolver.getType(uri) ?: "application/octet-stream",
-        )
+        return Copied(target.absolutePath, fileName, target.length(), mime)
     }
 }

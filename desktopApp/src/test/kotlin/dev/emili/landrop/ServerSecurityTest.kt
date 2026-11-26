@@ -26,6 +26,7 @@ import io.ktor.utils.io.writeFully
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import java.io.File
+import java.io.FileOutputStream
 import java.io.InputStream
 import java.net.ServerSocket
 import java.net.Socket
@@ -72,13 +73,13 @@ class ServerSecurityTest {
     private val client: HttpClient = pinnedHttpClient(identity.fingerprint).config { expectSuccess = false }
     private val phoneDb = createInMemoryDatabase()
     private val phone = SyncEngine(phoneDb, object : FileStore {
-        override fun openOutgoing(localPath: String): InputStream = File(localPath).inputStream()
+        override fun openOutgoing(localPath: String, offset: Long): InputStream = File(localPath).inputStream().also { it.channel.position(offset) }
         override fun deleteOutgoing(localPath: String) { File(localPath).delete() }
-        override fun createIncoming(fileName: String, mime: String?): IncomingFile {
+        override fun createIncoming(itemId: String, fileName: String, mime: String?): IncomingFile {
             val f = File(tmp, "got-$fileName")
-            val out = f.outputStream()
             return object : IncomingFile {
-                override val output = out
+                override val existing = 0L
+                override fun open(offset: Long) = FileOutputStream(f, offset > 0)
                 override fun commit() = f.absolutePath
                 override fun abort() { f.delete() }
             }
@@ -343,8 +344,8 @@ class ServerSecurityTest {
     }
 
     private val noFiles = object : FileStore {
-        override fun openOutgoing(localPath: String) = error("unused")
+        override fun openOutgoing(localPath: String, offset: Long) = error("unused")
         override fun deleteOutgoing(localPath: String) = Unit
-        override fun createIncoming(fileName: String, mime: String?) = error("unused")
+        override fun createIncoming(itemId: String, fileName: String, mime: String?) = error("unused")
     }
 }

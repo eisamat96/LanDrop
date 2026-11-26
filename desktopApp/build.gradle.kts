@@ -53,7 +53,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Rpm)
             packageName = "landrop"
-            packageVersion = "0.6.0"
+            packageVersion = "0.7.0"
             description = "Send text and files between phone and desktop over the local network"
             vendor = "Emili"
             // suggestRuntimeModules output (jdk.security.auth: D-Bus SASL), plus java.naming/java.sql loaded reflectively

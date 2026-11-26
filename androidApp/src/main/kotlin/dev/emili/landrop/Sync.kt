@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.pm.ServiceInfo
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.widget.Toast
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -18,6 +19,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import dev.emili.landrop.core.sync.SyncResult
+import kotlinx.coroutines.CancellationException
 import java.util.concurrent.TimeUnit
 
 object Sync {
@@ -52,7 +54,12 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             return Result.success()
         }
         app.status.value = SyncStatus.Syncing
-        val result = runCatching { app.engine.syncNow() }
+        val awake = TransferLocks(applicationContext)
+        val result = try {
+            runCatching { app.engine.syncNow(onLargeTransfer = { name -> keepRunning(name); awake.acquire() }) }
+        } finally {
+            awake.release()
+        }
         runCatching { app.runAutoClean() }
         val pending = app.db.items().pendingOut().size
         app.status.value = result.fold(
@@ -87,6 +94,22 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             text?.let { Handler(Looper.getMainLooper()).post { Toast.makeText(applicationContext, it, Toast.LENGTH_LONG).show() } }
         }
         return Result.success()
+    }
+
+    /**
+     * A big file: become a foreground service, so Android doesn't stop the job (and cut its sockets:
+     * "Software caused connection abort") when the screen goes off or the expedited quota runs out.
+     * Allowed while the app is on screen, from a share, the tile or a wake ping; a background periodic
+     * sync may be refused, and then carries on as before (and resumes next time if it's cut).
+     */
+    private suspend fun keepRunning(name: String) {
+        try {
+            setForeground(ForegroundInfo(Notifications.SYNC_ID, Notifications.transferring(applicationContext, name), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("Sync", "No foreground service for $name: ${e::class.simpleName}")
+        }
     }
 
     override suspend fun getForegroundInfo() = ForegroundInfo(

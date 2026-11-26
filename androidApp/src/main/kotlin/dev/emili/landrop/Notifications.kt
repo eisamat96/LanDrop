@@ -35,6 +35,16 @@ object Notifications {
         .setContentTitle("Syncing with desktop")
         .build()
 
+    /** Shown while a big file moves (the sync runs as a foreground service then). */
+    fun transferring(context: Context, name: String): Notification = Notification.Builder(context, SYNC)
+        .setSmallIcon(R.drawable.ic_send)
+        .setContentTitle("Transferring $name")
+        .setContentText("Keeps going with the screen off")
+        .setProgress(0, 0, true)
+        .setOngoing(true)
+        .setContentIntent(openApp(context))
+        .build()
+
     private fun allowed(context: Context) = Build.VERSION.SDK_INT < 33 ||
         context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
