@@ -10,6 +10,7 @@ import dev.emili.landrop.core.db.LanDropDatabase
 import dev.emili.landrop.core.db.PeerEntity
 import dev.emili.landrop.core.db.toIncoming
 import dev.emili.landrop.core.net.CountingOutputStream
+import dev.emili.landrop.core.net.IO_BUFFER
 import dev.emili.landrop.core.net.LanDropApi
 import dev.emili.landrop.core.net.PinMismatchException
 import dev.emili.landrop.core.net.pinnedHttpClient
@@ -26,6 +27,7 @@ import kotlinx.coroutines.withTimeout
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.security.MessageDigest
 
 /** Where the phone keeps file bodies. Android: cache copy or the picked document for outgoing, MediaStore for incoming. */
 interface FileStore {
@@ -243,16 +245,20 @@ class SyncEngine(
                     val size = item.size
                     // Resume what an interrupted attempt left on the desktop, if it's a sane amount
                     val kept = api.uploadStatus(base, item.id).takeIf { size != null && it in 1 until size } ?: 0
-                    suspend fun upload(offset: Long) =
-                        api.uploadFile(base, item.toDto(), offset, onProgress = { transfers.progress(item.id, name, it, size, incoming = false) }) {
+                    suspend fun upload(offset: Long) {
+                        // Resuming joins bytes from two attempts: the desktop checks the result against the whole file's hash
+                        val hash = if (offset > 0) files.openOutgoing(path, 0).use(::sha256Hex) else null
+                        api.uploadFile(base, item.toDto(), offset, hash, onProgress = { transfers.progress(item.id, name, it, size, incoming = false) }) {
                             files.openOutgoing(path, it)
                         }
+                    }
                     try {
                         try {
                             upload(kept)
                         } catch (e: ClientRequestException) {
-                            // The desktop's partial copy no longer matches (409): send it all again
-                            if (kept > 0 && e.response.status == HttpStatusCode.Conflict) upload(0) else throw e
+                            // The desktop's partial copy no longer matches (409) or didn't add up (422): send it all again
+                            val restart = e.response.status == HttpStatusCode.Conflict || e.response.status == HttpStatusCode.UnprocessableEntity
+                            if (kept > 0 && restart) upload(0) else throw e
                         }
                     } finally {
                         transfers.finished(item.id)
@@ -335,6 +341,17 @@ private class IdentityChangedException : Exception()
 class PairingException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 /** IPv6 literals need brackets in URLs. */
+private fun sha256Hex(input: InputStream): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    val buffer = ByteArray(IO_BUFFER)
+    while (true) {
+        val n = input.read(buffer)
+        if (n < 0) break
+        digest.update(buffer, 0, n)
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
+}
+
 private fun isLarge(size: Long?) = size == null || size >= LARGE_TRANSFER_BYTES
 
 internal fun hostPort(host: String, port: Int) = if (':' in host) "[$host]:$port" else "$host:$port"

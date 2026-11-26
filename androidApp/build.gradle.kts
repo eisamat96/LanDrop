@@ -18,8 +18,8 @@ android {
         applicationId = "dev.emili.landrop"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.compileSdk.get().toInt()
-        versionCode = 9
-        versionName = "0.7.0"
+        versionCode = 10
+        versionName = "0.7.1"
         // Real phone (arm64) + emulator (x86_64); the native SQLite lib is per ABI
         mapOf("FCM_APP_ID" to "fcm.appId", "FCM_API_KEY" to "fcm.apiKey", "FCM_PROJECT_ID" to "fcm.projectId", "FCM_SENDER_ID" to "fcm.senderId")
             .forEach { (field, key) -> buildConfigField("String", field, "\"${fcm.getProperty(key).orEmpty()}\"") }

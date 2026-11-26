@@ -25,6 +25,11 @@ class Connection(val id: Long, val ip: String, val port: Int, val openedAt: Long
     @Volatile var tlsDone = false
     @Volatile var tlsFailed = false
 
+    /** Ends it now: a stalled transfer, or one a newer attempt of the same upload replaces. */
+    fun close() {
+        channel?.close()
+    }
+
     /** Ktor keeps a connection open while its request body is unread; this ends it after the answer had time to go out. */
     fun closeSoon() {
         channel?.let { it.eventLoop().schedule({ it.close() }, 300, TimeUnit.MILLISECONDS) }

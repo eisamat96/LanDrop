@@ -44,7 +44,11 @@ class EndToEndTest {
     private val received = mutableListOf<ItemEntity>()
     @Volatile private var wake: WakePing? = null
     @Volatile private var deskName = "desk"
-    private val server = startServer(identity, port, ServerContext({ deskName }, desktopDb, pairing, inbox, onReceived = { received += it }, waitTimeoutMs = 600, wake = { wake }))
+    private val audit = java.util.concurrent.CopyOnWriteArrayList<Pair<String, Map<String, Any?>>>()
+    private val server = startServer(
+        identity, port,
+        ServerContext({ deskName }, desktopDb, pairing, inbox, onReceived = { received += it }, waitTimeoutMs = 600, wake = { wake }, audit = { n, f -> audit += n to f.toMap() }),
+    )
 
     private val phoneDb = createInMemoryDatabase()
     private val phoneFiles = TempFileStore(File(tmp, "phone"))
@@ -238,23 +242,45 @@ class EndToEndTest {
         assertTrue(!phoneFiles.partOf(id).exists())
     }
 
+    private suspend fun queuePhoneFile(bytes: ByteArray): String {
+        val phoneOut = File(tmp, "phone-${UUID.randomUUID()}.bin").apply { writeBytes(bytes) }
+        val id = UUID.randomUUID().toString()
+        phoneDb.items().insert(
+            ItemEntity(id, 1, Direction.OUT, Kind.FILE, "desk", fileName = "big.bin", mime = "application/octet-stream", size = bytes.size.toLong(), localPath = phoneOut.absolutePath),
+        )
+        return id
+    }
+
     @Test fun uploadResumesFromWhatTheDesktopKept() = runBlocking {
         paired()
         val big = Random(4).nextBytes(9 * 1024 * 1024 + 11)
-        val phoneOut = File(tmp, "phone-big.bin").apply { writeBytes(big) }
-        val id = UUID.randomUUID().toString()
-        phoneDb.items().insert(
-            ItemEntity(id, 1, Direction.OUT, Kind.FILE, "desk", fileName = "big.bin", mime = "application/octet-stream", size = big.size.toLong(), localPath = phoneOut.absolutePath),
-        )
+        val id = queuePhoneFile(big)
         inbox.mkdirs()
-        val kept = ByteArray(2 * 1024 * 1024) { 0x5a }
-        partFile(inbox, id).writeBytes(kept)
+        val kept = 2 * 1024 * 1024
+        partFile(inbox, id).writeBytes(big.copyOfRange(0, kept))
 
         val r = assertIs<SyncResult.Done>(phone.syncNow())
         assertEquals(1, r.sent)
-        val stored = File(desktopDb.items().get(id)!!.localPath!!)
-        assertContentEquals(kept + big.copyOfRange(kept.size, big.size), stored.readBytes())
+        assertContentEquals(big, File(desktopDb.items().get(id)!!.localPath!!).readBytes())
+        val got = audit.single { it.first == "file.received" }.second
+        assertEquals(kept.toLong(), got["from"], "only the rest was sent")
         assertTrue(inbox.listFiles()!!.none { it.name.endsWith(".part") })
+    }
+
+    @Test fun resumeOntoBadBytesIsCaughtAndSentAgain() = runBlocking {
+        paired()
+        val big = Random(5).nextBytes(9 * 1024 * 1024 + 11)
+        val id = queuePhoneFile(big)
+        inbox.mkdirs()
+        // Right length, wrong content: what two attempts writing one part used to leave
+        partFile(inbox, id).writeBytes(ByteArray(2 * 1024 * 1024) { 0x5a })
+
+        val r = assertIs<SyncResult.Done>(phone.syncNow())
+        assertEquals(1, r.sent)
+        assertContentEquals(big, File(desktopDb.items().get(id)!!.localPath!!).readBytes())
+        assertEquals("HashMismatchException", audit.single { it.first == "file.failed" }.second["error"])
+        assertEquals(null, audit.single { it.first == "file.received" }.second["from"], "sent again from the start")
+        assertEquals(1, inbox.listFiles()!!.count { !it.name.startsWith(".") })
     }
 
     @Test fun missingDesktopFileIsSkipped() = runBlocking {

@@ -74,9 +74,13 @@ class LanDropApi(private val client: HttpClient, private val token: String?) {
         0
     }
 
-    /** Sends the file from byte [offset] on (0 = whole file); [open] gets the same offset. */
+    /**
+     * Sends the file from byte [offset] on (0 = whole file); [open] gets the same offset. [sha256] (hex, whole
+     * file) lets the desktop check a resumed upload before keeping it: 422 if the bytes don't add up.
+     */
     suspend fun uploadFile(
-        base: String, item: ItemDto, offset: Long = 0, onProgress: (Long) -> Unit = {}, open: (offset: Long) -> InputStream,
+        base: String, item: ItemDto, offset: Long = 0, sha256: String? = null, onProgress: (Long) -> Unit = {},
+        open: (offset: Long) -> InputStream,
     ) {
         client.put("$base/files/${item.id}") {
             auth()
@@ -84,6 +88,7 @@ class LanDropApi(private val client: HttpClient, private val token: String?) {
             parameter("mime", item.mime)
             parameter("createdAt", item.createdAt)
             if (offset > 0) parameter("offset", offset)
+            sha256?.let { parameter("sha256", it) }
             setBody(StreamContent({ open(offset) }, item.size?.let { it - offset }, item.mime, offset, onProgress))
         }
     }

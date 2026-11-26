@@ -17,13 +17,16 @@ import io.ktor.client.request.post
 import io.ktor.client.request.put
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.contentType
 import io.ktor.http.content.OutgoingContent
 import io.ktor.server.testing.testApplication
 import io.ktor.utils.io.ByteWriteChannel
 import io.ktor.utils.io.writeFully
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.io.FileOutputStream
@@ -40,8 +43,10 @@ import java.util.concurrent.CopyOnWriteArrayList
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.X509TrustManager
+import kotlin.random.Random
 import kotlin.test.AfterTest
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
 import kotlin.test.assertFalse
@@ -67,7 +72,7 @@ class ServerSecurityTest {
     @Volatile private var wake: WakePing? = null
     private val server = startServer(
         identity, port,
-        ServerContext({ "desk" }, db, pairing, inbox, allowPeer = { allow }, audit = sink, freeBytes = { free }, waitTimeoutMs = 200, wake = { wake }),
+        ServerContext({ "desk" }, db, pairing, inbox, allowPeer = { allow }, audit = sink, freeBytes = { free }, waitTimeoutMs = 200, wake = { wake }, stallTimeoutMs = 1500),
     )
     private val base = "https://127.0.0.1:$port"
     private val client: HttpClient = pinnedHttpClient(identity.fingerprint).config { expectSuccess = false }
@@ -192,6 +197,54 @@ class ServerSecurityTest {
         await("file.failed")
         delay(200)
         assertTrue(inbox.listFiles().orEmpty().isEmpty())
+    }
+
+    /** Sends [first] bytes, then nothing: a phone that walked out of Wi-Fi range. */
+    private class Hangs(private val first: Int) : OutgoingContent.WriteChannelContent() {
+        override suspend fun writeTo(channel: ByteWriteChannel) {
+            channel.writeFully(ByteArray(first), 0, first)
+            channel.flush()
+            delay(60_000)
+        }
+    }
+
+    private suspend fun partSize(id: String, atLeast: Long): Long {
+        repeat(100) {
+            val n = partFile(inbox, id).length()
+            if (n >= atLeast) return n
+            delay(30)
+        }
+        throw AssertionError("part of $id never reached $atLeast")
+    }
+
+    @Test fun stalledUploadIsCutAndKeptForResume() = runBlocking<Unit> {
+        val token = pair()
+        val id = UUID.randomUUID().toString()
+        val upload = launch(Dispatchers.IO) {
+            runCatching { client.put("$base/files/$id?name=a.bin") { bearerAuth(token); setBody(Hangs(1024 * 1024)) } }
+        }
+        assertEquals("in", await("transfer.stalled").fields["direction"])
+        await("file.failed")
+        assertEquals(1024L * 1024, partFile(inbox, id).length(), "kept for the phone to resume")
+        val kept = client.get("$base/files/$id/upload") { bearerAuth(token) }.bodyAsText()
+        assertTrue("\"received\":1048576" in kept, kept)
+        upload.cancel()
+    }
+
+    @Test fun retryReplacesTheUploadBeforeIt() = runBlocking<Unit> {
+        val token = pair()
+        val id = UUID.randomUUID().toString()
+        val stuck = launch(Dispatchers.IO) {
+            runCatching { client.put("$base/files/$id?name=a.bin") { bearerAuth(token); setBody(Hangs(512 * 1024)) } }
+        }
+        partSize(id, 512 * 1024)
+        // The phone gave up on that one and sends the file again: it must not share the part with the old attempt
+        val body = Random(7).nextBytes(3 * 1024 * 1024)
+        assertEquals(204, status { client.put("$base/files/$id?name=a.bin") { bearerAuth(token); setBody(body) } })
+        assertContentEquals(body, File(db.items().get(id)!!.localPath!!).readBytes())
+        await("file.failed")
+        assertTrue(events.none { it.name == "transfer.stalled" }, "replaced, not left to stall")
+        stuck.cancel()
     }
 
     @Test fun newIdentityIsModern() {

@@ -51,15 +51,22 @@ import io.ktor.server.routing.post
 import io.ktor.server.routing.put
 import io.ktor.server.routing.routing
 import io.ktor.util.AttributeKey
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 private val log = Logger.withTag("Server")
 
@@ -84,7 +91,11 @@ class ServerContext(
     val freeBytes: (File) -> Long = { it.usableSpace },
     /** Null = wake ping off: phones aren't asked for a push token and can't leave one. */
     val wake: () -> WakePing? = { null },
+    /** A file transfer that moves no bytes for this long is cut (the phone left, its Wi-Fi dropped). */
+    val stallTimeoutMs: Long = 30_000,
 ) {
+    internal val uploads = UploadSlots()
+
     /** Set by [startServer]; null under `testApplication`, which has no sockets. */
     internal var connections: ConnectionGuard? = null
 
@@ -230,6 +241,7 @@ fun Application.landropModule(ctx: ServerContext) {
                     call.response.header(HttpHeaders.AcceptRanges, "bytes")
                     if (start > 0) call.response.header(HttpHeaders.ContentRange, "bytes $start-${total - 1}/$total")
                     val status = if (start > 0) HttpStatusCode.PartialContent else HttpStatusCode.OK
+                    call.stallGuard(ctx, "item" to item.id, "direction" to "out") { moved ->
                     call.respondOutputStream(ContentType.Application.OctetStream, status, contentLength = total - start) {
                         file.inputStream().use { input ->
                             val buffer = ByteArray(IO_BUFFER)
@@ -243,9 +255,11 @@ fun Application.landropModule(ctx: ServerContext) {
                                 digest.update(buffer, 0, n)
                                 sent += n
                                 sentBytes = sent
+                                moved()
                                 ctx.transfers.progress(item.id, file.name, sent, total, incoming = false)
                             }
                         }
+                    }
                     }
                     done = true
                 } finally {
@@ -302,34 +316,55 @@ fun Application.landropModule(ctx: ServerContext) {
             call.withPeer(ctx) { peer ->
                 val id = call.parameters["id"].orEmpty()
                 runCatching { UUID.fromString(id) }.getOrNull() ?: return@withPeer call.respond(HttpStatusCode.BadRequest)
-                if (ctx.db.items().get(id) != null) return@withPeer call.respond(HttpStatusCode.NoContent) // already have it
                 val name = sanitizeFileName(call.request.queryParameters["name"])
                 val mime = call.request.queryParameters["mime"]
                 val createdAt = call.request.queryParameters["createdAt"]?.toLongOrNull() ?: ctx.now()
                 val offset = call.request.queryParameters["offset"]?.toLongOrNull()?.takeIf { it >= 0 } ?: 0
+                // Sent with resumed uploads: the whole file's hash, checked before the file is kept
+                val expected = call.request.queryParameters["sha256"]?.lowercase()?.takeIf { SHA256_HEX.matches(it) }
                 val remaining = call.request.headers[HttpHeaders.ContentLength]?.toLongOrNull()
                 val total = remaining?.let { it + offset }
-                val result = try {
-                    withContext(Dispatchers.IO) {
-                        receiveToInbox(call, ctx, id, name, offset, remaining) { ctx.transfers.progress(id, name, it, total, incoming = true) }
-                    }
-                } catch (e: Exception) {
+                val connection = ctx.connections?.find(call.clientIp, call.request.local.remotePort)
+                // Set when we end this upload ourselves: the body then just stops, which must not pass for a finished file
+                val cut = AtomicBoolean(false)
+                val failed = { e: Throwable ->
                     ctx.audit.event(
                         "file.failed", "ip" to call.clientIp, "peer" to peer.name, "item" to id, "name" to name,
                         "direction" to "in", "size" to total, "error" to e::class.simpleName,
                     )
-                    if (e is DiskFullException) return@withPeer call.refuse(HttpStatusCode.InsufficientStorage, ctx)
-                    if (e is OffsetMismatchException) return@withPeer call.refuse(HttpStatusCode.Conflict, ctx)
-                    throw e
-                } finally {
-                    ctx.transfers.finished(id)
                 }
+                // One upload per item: a retry ends the attempt before it (often a dead connection) and waits for it to let go of the part
+                val result = try {
+                    ctx.uploads.exclusive(id, stop = { cut.set(true); connection?.close() }) {
+                        if (ctx.db.items().get(id) != null) return@exclusive null // already have it
+                        try {
+                            call.stallGuard(ctx, "item" to id, "direction" to "in", onStall = { cut.set(true) }) { moved ->
+                                withContext(Dispatchers.IO) {
+                                    receiveToInbox(call, ctx, id, name, offset, remaining, expected, cut::get) { moved(); ctx.transfers.progress(id, name, it, total, incoming = true) }
+                                }
+                            }
+                        } finally {
+                            ctx.transfers.finished(id)
+                        }
+                    }
+                } catch (e: UploadBusyException) {
+                    failed(e)
+                    return@withPeer call.refuse(HttpStatusCode.ServiceUnavailable, ctx)
+                } catch (e: Exception) {
+                    failed(e)
+                    when (e) {
+                        is DiskFullException -> return@withPeer call.refuse(HttpStatusCode.InsufficientStorage, ctx)
+                        is OffsetMismatchException -> return@withPeer call.refuse(HttpStatusCode.Conflict, ctx)
+                        is HashMismatchException -> return@withPeer call.refuse(HttpStatusCode.UnprocessableEntity, ctx)
+                        else -> throw e
+                    }
+                } ?: return@withPeer call.respond(HttpStatusCode.NoContent)
                 val target = result.file
                 val item = ItemDto(id, createdAt, Kind.FILE, fileName = target.name, mime = mime, size = target.length())
                     .toIncoming(peer.name, target.absolutePath, ctx.now())
                 ctx.audit.event(
                     "file.received", "ip" to call.clientIp, "peer" to peer.name, "item" to id, "name" to target.name,
-                    "path" to target.absolutePath, "size" to item.size, "sha256" to result.sha256,
+                    "path" to target.absolutePath, "size" to item.size, "from" to offset.takeIf { it > 0 }, "sha256" to result.sha256,
                 )
                 if (ctx.db.items().insert(item) != -1L) ctx.onReceived(item)
                 call.respond(HttpStatusCode.NoContent)
@@ -386,6 +421,10 @@ private fun sha256(): MessageDigest = MessageDigest.getInstance("SHA-256")
 private fun MessageDigest.hex(): String = digest().joinToString("") { "%02x".format(it) }
 
 private class DiskFullException : Exception("Not enough free space")
+private class IncompleteUploadException(received: Long, remaining: Long?) :
+    IllegalStateException("Incomplete upload: $received of ${remaining ?: "?"} bytes")
+private class HashMismatchException : Exception("The upload doesn't match the phone's hash")
+private class UploadBusyException : Exception("An earlier upload of this item didn't stop")
 private class OffsetMismatchException : Exception("Resume offset doesn't match the kept part")
 private class Received(val file: File, val sha256: String)
 
@@ -395,7 +434,8 @@ private class Received(val file: File, val sha256: String)
  * phone's next try; anything else (full disk, bad request) leaves nothing behind.
  */
 private suspend fun receiveToInbox(
-    call: RoutingCall, ctx: ServerContext, id: String, name: String, offset: Long, remaining: Long?, onProgress: (Long) -> Unit,
+    call: RoutingCall, ctx: ServerContext, id: String, name: String, offset: Long, remaining: Long?, expected: String?,
+    wasCut: () -> Boolean, onProgress: (Long) -> Unit,
 ): Received {
     val inbox = ctx.inbox
     inbox.mkdirs()
@@ -433,16 +473,18 @@ private suspend fun receiveToInbox(
                     }
                     onProgress(offset + received)
                 }
-                if (remaining != null && received != remaining) {
+                if (wasCut() || (remaining != null && received != remaining)) {
                     keep = true
-                    error("Incomplete upload: $received of $remaining bytes")
+                    throw IncompleteUploadException(received, remaining)
                 }
             }
         }
+        val hash = digest.hex()
+        if (expected != null && hash != expected) throw HashMismatchException() // the part is deleted: the phone sends it all again
         val target = synchronized(inbox) {
             freeName(inbox, name).also { if (!part.renameTo(it)) error("Could not move upload into $inbox") }
         }
-        return Received(target, digest.hex())
+        return Received(target, hash)
     } finally {
         if (!keep) part.delete()
     }
@@ -470,6 +512,64 @@ private fun digestPrefix(input: java.io.InputStream, digest: MessageDigest, coun
         left -= n
     }
 }
+
+private val SHA256_HEX = Regex("[0-9a-f]{64}")
+
+/**
+ * One upload per item at a time. A new attempt for the same item calls the running one's `stop` (closes its
+ * connection) and waits for it to finish, so two never write the same `.part` file.
+ */
+internal class UploadSlots(private val takeoverMs: Long = 10_000) {
+    private class Slot(val stop: () -> Unit) {
+        val done = CompletableDeferred<Unit>()
+    }
+
+    private val active = ConcurrentHashMap<String, Slot>()
+
+    suspend fun <T> exclusive(id: String, stop: () -> Unit, block: suspend () -> T): T {
+        val mine = Slot(stop)
+        while (true) {
+            val running = active.putIfAbsent(id, mine) ?: break
+            running.stop()
+            withTimeoutOrNull(takeoverMs) { running.done.await() } ?: throw UploadBusyException()
+        }
+        try {
+            return block()
+        } finally {
+            active.remove(id, mine)
+            mine.done.complete(Unit)
+        }
+    }
+}
+
+/**
+ * Cuts the connection when [block] stops calling `moved` for [ServerContext.stallTimeoutMs]: a phone that
+ * walked away or lost Wi-Fi otherwise keeps the transfer (and its file) open for many minutes.
+ */
+private suspend fun <T> ApplicationCall.stallGuard(
+    ctx: ServerContext, vararg fields: Pair<String, Any?>, onStall: () -> Unit = {}, block: suspend (moved: () -> Unit) -> T,
+): T =
+    coroutineScope {
+        val last = AtomicLong(System.nanoTime())
+        val connection = ctx.connections?.find(clientIp, request.local.remotePort)
+        val ip = clientIp
+        val watchdog = launch {
+            while (true) {
+                delay((ctx.stallTimeoutMs / 4).coerceIn(50, 5_000))
+                if ((System.nanoTime() - last.get()) / 1_000_000 >= ctx.stallTimeoutMs) {
+                    ctx.audit.event("transfer.stalled", "ip" to ip, "conn" to connection?.id, "ms" to ctx.stallTimeoutMs, *fields)
+                    onStall()
+                    connection?.close()
+                    break
+                }
+            }
+        }
+        try {
+            block { last.set(System.nanoTime()) }
+        } finally {
+            watchdog.cancel()
+        }
+    }
 
 private val RANGE = Regex("""bytes=(\d+)-""")
 
