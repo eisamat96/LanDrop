@@ -127,6 +127,11 @@ fun startServer(identity: Identity, port: Int, context: ServerContext): LanDropS
     Netty,
     configure = {
         enableHttp2 = false // not used: less code reachable before authentication
+        // Defaults scale with CPU threads (37 event loops on 24 threads) for a server that has one or two phones.
+        // Blocking file IO runs on Dispatchers.IO, so few call threads are enough.
+        connectionGroupSize = 1
+        workerGroupSize = 2
+        callGroupSize = 4
         ConnectionGuard(context.audit, context::allowed, context.now).also { context.connections = it }.install(this)
         sslConnector(
             keyStore = identity.keyStore,
