@@ -27,7 +27,7 @@ import java.io.File
  * - `click:<x>,<y>` clicks at window coordinates (as in the screenshots)
  * - `move:<x>,<y>` moves the pointer there (e.g. to reveal auto-hidden controls)
  * - `scroll:<x>,<y>,<notches>` turns the mouse wheel there (positive scrolls down)
- * - `key:<VK name>` presses a key, e.g. `key:SPACE`, `key:ESCAPE`, `key:shift+SLASH`
+ * - `key:<VK name>` presses a key, e.g. `key:SPACE`, `key:ESCAPE`, `key:shift+SLASH`, `key:ctrl+F`
  * - `type:<text>` types text into the focused field
  * - `close` closes the window like its close button
  */
@@ -103,9 +103,11 @@ private fun focusTarget(window: Window): Component =
 
 private fun pressKey(window: Window, spec: String) {
     val parts = spec.split('+')
-    val shift = "shift" in parts.dropLast(1).map { it.lowercase() }
+    val held = parts.dropLast(1).map { it.lowercase() }
     val code = KeyEvent::class.java.getField("VK_" + parts.last().uppercase()).getInt(null)
-    val mods = if (shift) InputEvent.SHIFT_DOWN_MASK else 0
+    var mods = 0
+    if ("shift" in held) mods = mods or InputEvent.SHIFT_DOWN_MASK
+    if ("ctrl" in held) mods = mods or InputEvent.CTRL_DOWN_MASK
     val c = focusTarget(window)
     val now = System.currentTimeMillis()
     SwingUtilities.invokeLater {

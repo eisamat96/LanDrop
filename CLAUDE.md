@@ -46,11 +46,14 @@ Project note: `~/Vault/projects/landrop/landrop.md`. Build conventions copied fr
   Move to the first stable release that has them. Opt-in `ExperimentalMaterial3ExpressiveApi` is set in every module.
 - Design language: segmented list grouped by day (24dp outer / 6dp inner corners), kind badges in MaterialShapes
   (text = Cookie9Sided, link = Clover4Leaf, file = Square), pill composer, Delivered/Waiting labels.
-- Phone UI lives in `ui/.../ui/phone/` (`PhoneScreen`), the desktop window in `HistoryScreen`; both share `HistoryList`. `EdgeToEdgeScreen`
+- Phone UI lives in `ui/.../ui/phone/` (`PhoneScreen`), the desktop window in `ui/.../ui/desktop/DesktopScreen` (built from the phone's
+  components, minus drawer and pull to sync; keeps the ⋮ item menu, Enter sends, Ctrl+F, max 720dp wide); both share `HistoryList`.
+  `EdgeToEdgeScreen` must not use `BoxWithConstraints` (subcomposition: `LaunchedEffect` focus requests would run before the fields exist). `EdgeToEdgeScreen`
   replaces Scaffold there: it draws the scrims, blocks taps under the bars and must set `LocalContentColor` (text is black in dark theme otherwise).
 - The status pill is the only sync feedback on the phone (no toast for pull / pill / drawer syncs). Pinned statuses (identity changed, unauthorized)
   never collapse: they need the user.
-- Check UI without a device: render `PhoneScreen` in an `ImageComposeScene` from a throwaway desktopApp test, light and dark, empty and full.
+- Check UI without a device: render `PhoneScreen` / `DesktopScreen` in an `ImageComposeScene` from a throwaway desktopApp test, light and dark, empty and full.
+  Desktop keyboard behaviour is covered by `DesktopScreenTest` (Compose UI test); the `LANDROP_SHOT_DIR` key injector only works while the window has OS focus.
 
 ## Network exposure
 - The desktop has a public IPv6 address and the server listens on all interfaces: `LocalOnly.kt` refuses

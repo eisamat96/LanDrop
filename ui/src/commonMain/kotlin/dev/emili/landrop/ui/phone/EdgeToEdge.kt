@@ -2,6 +2,7 @@ package dev.emili.landrop.ui.phone
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
@@ -63,7 +64,8 @@ private val BottomFade = 40.dp
 @Composable
 internal fun EdgeToEdgeScreen(
     title: String,
-    navigationIcon: ImageVector,
+    /** Null: no navigation button (the desktop window). */
+    navigationIcon: ImageVector?,
     navigationLabel: String,
     onNavigation: () -> Unit,
     /** Floating content (field, buttons) at the bottom; stays above the keyboard. */
@@ -73,21 +75,32 @@ internal fun EdgeToEdgeScreen(
     topExtra: Dp = 0.dp,
     /** Drawn below the top bar, over the content. */
     overlay: @Composable BoxScope.() -> Unit = {},
+    /** Buttons at the end of the top bar. */
+    actions: @Composable RowScope.() -> Unit = {},
+    /** On a wide window the list and the bottom bar stay this wide, centred; the scrims still span the window. */
+    maxContentWidth: Dp = Dp.Unspecified,
     content: @Composable (PaddingValues) -> Unit,
 ) {
+    // Measured, not BoxWithConstraints: a subcomposition would make focus requests in LaunchedEffects run before the fields exist
+    var width by remember { mutableIntStateOf(0) }
+    val density = LocalDensity.current
+    val extraSide = if (maxContentWidth == Dp.Unspecified || width == 0) {
+        0.dp
+    } else {
+        ((with(density) { width.toDp() } - maxContentWidth) / 2).coerceAtLeast(0.dp)
+    }
     val surface = MaterialTheme.colorScheme.surfaceContainerLowest
     val statusBar = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val sides = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
     val sidePadding = sides.asPaddingValues()
-    val density = LocalDensity.current
     val direction = LocalLayoutDirection.current
-    val start = sidePadding.calculateStartPadding(direction) + 12.dp
-    val end = sidePadding.calculateEndPadding(direction) + 12.dp
+    val start = sidePadding.calculateStartPadding(direction) + 12.dp + extraSide
+    val end = sidePadding.calculateEndPadding(direction) + 12.dp + extraSide
     val bars = remember { BarSizes() }
     val padding = remember(density, statusBar, topExtra, start, end) {
         OverlayPadding(bars, density, statusBar + TopBarHeight + topExtra, start, end)
     }
-    Box(modifier.fillMaxSize().drawBehind { drawRect(surface) }) {
+    Box(modifier.fillMaxSize().onSizeChanged { width = it.width }.drawBehind { drawRect(surface) }) {
         // No Scaffold or Surface here to set it: text would be black in dark theme
         CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) { content(padding) }
 
@@ -110,7 +123,7 @@ internal fun EdgeToEdgeScreen(
                 Modifier.fillMaxWidth().onSizeChanged { bars.bottom = it.height }.blockTouches()
                     .windowInsetsPadding(sides)
                     .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime).only(WindowInsetsSides.Bottom))
-                    .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 8.dp),
+                    .padding(start = 12.dp + extraSide, end = 12.dp + extraSide, top = 4.dp, bottom = 8.dp),
             ) { bottomBar() }
         }
 
@@ -131,15 +144,18 @@ internal fun EdgeToEdgeScreen(
         CenterAlignedTopAppBar(
             title = { Text(title, style = MaterialTheme.typography.titleMediumEmphasized) },
             navigationIcon = {
-                IconButton(onClick = onNavigation, shapes = IconButtonDefaults.shapes()) { Icon(navigationIcon, navigationLabel) }
+                if (navigationIcon != null) {
+                    IconButton(onClick = onNavigation, shapes = IconButtonDefaults.shapes()) { Icon(navigationIcon, navigationLabel) }
+                }
             },
+            actions = actions,
             expandedHeight = TopBarHeight,
             colors = TopAppBarDefaults.topAppBarColors(
                 containerColor = surface.copy(alpha = 0f), scrolledContainerColor = surface.copy(alpha = 0f),
             ),
             modifier = Modifier.blockTouches(),
         )
-        Box(Modifier.fillMaxWidth().statusBarsPadding().windowInsetsPadding(sides).padding(top = TopBarHeight)) { overlay() }
+        Box(Modifier.fillMaxWidth().statusBarsPadding().windowInsetsPadding(sides).padding(top = TopBarHeight, start = extraSide, end = extraSide)) { overlay() }
     }
 }
 

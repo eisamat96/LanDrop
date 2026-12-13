@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import dev.emili.landrop.core.Transfer
@@ -227,14 +228,16 @@ private fun MainScreen(
 }
 
 @Composable
-private fun SearchScreen(
+internal fun SearchScreen(
     items: List<ItemEntity>,
     actions: HistoryActions,
     transfers: Map<String, Transfer>,
     query: String,
     onQueryChange: (String) -> Unit,
     onBack: () -> Unit,
-    onOptions: (ItemEntity) -> Unit,
+    /** Null: items keep their ⋮ menu (desktop). */
+    onOptions: ((ItemEntity) -> Unit)?,
+    maxContentWidth: Dp = Dp.Unspecified,
 ) {
     val trimmed = query.trim()
     val results = remember(items, trimmed) { if (trimmed.isEmpty()) emptyList() else items.filter { it.matches(trimmed) } }
@@ -246,6 +249,7 @@ private fun SearchScreen(
         navigationLabel = "Back",
         onNavigation = onBack,
         bottomBar = { SearchField(query, onQueryChange) },
+        maxContentWidth = maxContentWidth,
     ) { padding ->
         when {
             trimmed.isEmpty() -> EmptyState(

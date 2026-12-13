@@ -15,11 +15,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.PhoneAndroid
-import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Spacer
@@ -28,9 +25,6 @@ import androidx.compose.material3.toShape
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
@@ -71,9 +65,10 @@ import dev.emili.landrop.core.db.Direction
 import dev.emili.landrop.dbus.LanDropControl
 import dev.emili.landrop.dbus.SessionBus
 import dev.emili.landrop.dbus.TrayAction
-import dev.emili.landrop.ui.HistoryScreen
+import dev.emili.landrop.ui.desktop.DesktopScreen
+import dev.emili.landrop.ui.phone.PhoneStatus
+import dev.emili.landrop.ui.phone.StatusTone
 import dev.emili.landrop.ui.LanDropTheme
-import dev.emili.landrop.ui.MenuEntry
 import java.awt.datatransfer.DataFlavor
 import java.awt.image.BufferedImage
 import java.io.File
@@ -226,11 +221,23 @@ private fun DesktopScreen(app: DesktopApp) {
     val waiting = items.count { it.direction == Direction.OUT && !it.delivered }
     val auditError by app.audit.error.collectAsState()
     val identity by app.identityFlow.collectAsState()
-    val banner = auditError ?: message ?: dev.emili.landrop.core.incomingBanner(transfers) ?: when {
-        peers.isEmpty() -> "No phone paired yet. Click the QR icon to pair one."
-        waiting > 0 -> "$waiting waiting for ${peers.last().name}: it picks them up when you open LanDrop there, tap the tile, or within ~15 min on Wi-Fi."
-        identity.isWeak -> "This computer's certificate uses old cryptography. Renew it in Devices and settings (you'll pair the phone again)."
-        else -> null
+    val phone = peers.lastOrNull()?.name ?: "phone"
+    // Pinned = needs the user, so the pill never shrinks to a circle
+    val status = when {
+        auditError != null -> PhoneStatus(auditError.orEmpty(), StatusTone.Problem, pinned = true)
+        message != null -> PhoneStatus(message.orEmpty(), StatusTone.Ok)
+        else -> {
+            val incoming = dev.emili.landrop.core.incomingBanner(transfers)
+            when {
+                incoming != null -> PhoneStatus(incoming, StatusTone.Busy)
+                peers.isEmpty() -> PhoneStatus("No phone paired yet: click the QR icon to pair one", StatusTone.Offline, pinned = true)
+                identity.isWeak -> PhoneStatus(
+                    "Old certificate: renew it in Devices and settings (you'll pair the phone again)", StatusTone.Problem, pinned = true,
+                )
+                waiting > 0 -> PhoneStatus("$waiting waiting for $phone", StatusTone.Offline)
+                else -> null
+            }
+        }
     }
 
     val dropTarget = remember {
@@ -250,17 +257,14 @@ private fun DesktopScreen(app: DesktopApp) {
     }
 
     Box(Modifier.fillMaxSize().dragAndDropTarget(shouldStartDragAndDrop = { true }, target = dropTarget)) {
-        HistoryScreen(
+        DesktopScreen(
             items = items,
             actions = app,
-            targetName = peers.lastOrNull()?.name ?: "phone",
-            banner = banner,
-            busy = transfers.isNotEmpty(),
+            targetName = phone,
+            status = status,
             transfers = transfers,
-            topActions = {
-                IconButton(onClick = { app.pairingOpen.value = true }, shapes = IconButtonDefaults.shapes()) { Icon(Icons.Default.QrCode2, "Pair a phone") }
-            },
-            menuItems = listOf(MenuEntry("Devices and settings", Icons.Default.Settings) { app.devicesOpen.value = true }),
+            onPair = { app.pairingOpen.value = true },
+            onSettings = { app.devicesOpen.value = true },
         )
         if (dragging) {
             Box(
@@ -276,7 +280,7 @@ private fun DesktopScreen(app: DesktopApp) {
                     ) { Icon(Icons.Default.FileUpload, null, Modifier.size(48.dp), tint = MaterialTheme.colorScheme.onPrimary) }
                     Spacer(Modifier.height(20.dp))
                     Text(
-                        "Drop to send to ${peers.lastOrNull()?.name ?: "the phone"}",
+                        "Drop to send to $phone",
                         style = MaterialTheme.typography.headlineSmallEmphasized,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                     )

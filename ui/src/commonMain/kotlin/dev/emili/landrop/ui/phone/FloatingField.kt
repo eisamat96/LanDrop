@@ -40,6 +40,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -48,12 +54,31 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
-/** The message field: + opens the attach sheet, send appears once there's something to send. */
+/**
+ * The message field: + opens the attach sheet, send appears once there's something to send.
+ * [enterSends] (desktop): Enter sends, Shift+Enter is a newline.
+ */
 @Composable
-internal fun ComposerField(text: String, onTextChange: (String) -> Unit, placeholder: String, onAdd: () -> Unit, onSend: () -> Unit) {
+internal fun ComposerField(
+    text: String,
+    onTextChange: (String) -> Unit,
+    placeholder: String,
+    onAdd: () -> Unit,
+    onSend: () -> Unit,
+    enterSends: Boolean = false,
+    fieldModifier: Modifier = Modifier,
+) {
     FloatingField(
         text, onTextChange, placeholder, maxLines = 5,
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+        fieldModifier = fieldModifier.onPreviewKeyEvent { e ->
+            if (enterSends && e.type == KeyEventType.KeyDown && e.key == Key.Enter && !e.isShiftPressed) {
+                onSend()
+                true
+            } else {
+                false
+            }
+        },
         leading = {
             FilledTonalIconButton(
                 onClick = onAdd,
