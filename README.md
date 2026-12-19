@@ -28,7 +28,12 @@ No cloud, no account: items go straight from one device to the other and never l
   an empty wake ping (see [Wake ping](#optional-wake-ping-fcm)).
 
 Status: a personal project that I use every day. Linux (tested on Fedora + GNOME) and Android 10+ only.
-No prebuilt releases: build it yourself, as shown below.
+No prebuilt releases: build it yourself, as shown below. Built with Claude Code: I designed it, reviewed every
+change and use it daily.
+
+**One phone per desktop.** LanDrop is designed for a single paired phone. You can pair more than one, but they
+share one outbox: whichever phone syncs first receives the pending items and marks them delivered for all.
+Support for several phones is planned for later.
 
 ## How it works
 
