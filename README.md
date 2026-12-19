@@ -1,5 +1,7 @@
 # LanDrop
 
+[![CI](https://github.com/eisamat96/LanDrop/actions/workflows/ci.yml/badge.svg)](https://github.com/eisamat96/LanDrop/actions/workflows/ci.yml)
+
 Send text, links and files between an Android phone and a Linux desktop over your home network.
 No cloud, no account: items go straight from one device to the other and never leave the LAN.
 
@@ -48,7 +50,9 @@ LanDrop assumes your LAN is not fully trusted.
   Pairing codes are single use and expire after 5 minutes. Phones can be unpaired from either side.
 - **LAN only.** The server refuses every connection that isn't loopback, private IPv4, link-local, IPv6 ULA
   or your own IPv6 /64, before the TLS handshake. Desktops with a public IPv6 address are not reachable
-  from the internet even without a firewall.
+  from the internet even without a firewall. "Local" still means anyone on the same network: on public Wi-Fi
+  (a café, a hotel) other people can reach the server. They can't pair without the code shown on your screen,
+  or read anything without a phone's token, but on untrusted networks it's best to quit the app or block port 47820.
 - **Limits.** Every request body has a size cap; network-triggered audit entries are rate-limited.
 - **Audit log.** Pairings, transfers and refusals are written to `<data dir>/audit/` (no contents, no tokens).
   Read it with `landrop --audit`.
@@ -154,6 +158,10 @@ Cloud to Android apps with your package name and signing certificate.
 Not supported yet. The core, the server and the UI are cross-platform, but the tray, notifications,
 single instance and CLI use D-Bus, and file permissions, paths and autostart are Linux-specific.
 Contributions are welcome.
+
+## Security
+
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## License
 

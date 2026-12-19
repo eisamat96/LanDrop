@@ -14,9 +14,36 @@ fun formatSize(bytes: Long): String = when {
     else -> "${(bytes / (1024 * 1024 * 102.4)).toLong() / 10.0} GB"
 }
 
-/** Strips anything that could escape the target directory or hide the file. */
+/**
+ * Longest file name we write, in UTF-8 bytes. Linux allows 255 bytes per name; the rest leaves room for the
+ * " (n)" that `freeName` adds to duplicates.
+ */
+const val MAX_FILE_NAME_BYTES = 240
+
+/** Strips anything that could escape the target directory or hide the file, and caps the name's length in bytes. */
 fun sanitizeFileName(name: String?): String {
     val base = name.orEmpty().substringAfterLast('/').substringAfterLast('\\')
         .filter { it >= ' ' && it != '\u007f' }.trim().trimStart('.')
-    return base.take(200).ifBlank { "file" }
+    if (base.isBlank()) return "file"
+    return fitBytes(base, MAX_FILE_NAME_BYTES)
+}
+
+/** Shortens [name] to at most [max] UTF-8 bytes: cuts whole characters off the end of the stem and keeps a short extension. */
+private fun fitBytes(name: String, max: Int): String {
+    if (name.encodeToByteArray().size <= max) return name
+    val dot = name.lastIndexOf('.')
+    var ext = ""
+    if (dot > 0 && name.length - dot <= 16) ext = name.substring(dot)
+    var stem = name.substring(0, name.length - ext.length)
+    // Every character is at least one byte, so more than [max] characters never fit
+    if (stem.length > max) stem = stem.substring(0, max)
+    if (stem.isNotEmpty() && stem.last().isHighSurrogate()) stem = stem.substring(0, stem.length - 1)
+    while (stem.isNotEmpty() && (stem + ext).encodeToByteArray().size > max) {
+        var cut = stem.length - 1
+        if (cut > 0 && stem[cut].isLowSurrogate() && stem[cut - 1].isHighSurrogate()) cut -= 1
+        stem = stem.substring(0, cut)
+    }
+    stem = stem.trimEnd()
+    if (stem.isEmpty()) stem = "file"
+    return stem + ext
 }

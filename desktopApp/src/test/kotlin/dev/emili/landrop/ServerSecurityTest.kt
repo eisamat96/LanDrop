@@ -182,6 +182,25 @@ class ServerSecurityTest {
         assertEquals(204, status { client.put("$base/files/$id?name=a.bin") { bearerAuth(token); setBody(ByteArray(1000)) } })
     }
 
+    @Test fun resumeWithoutHashIsRefused() = runBlocking<Unit> {
+        val token = pair()
+        val id = UUID.randomUUID().toString()
+        assertEquals(400, status { client.put("$base/files/$id?name=a.bin&offset=10") { bearerAuth(token); setBody(ByteArray(1000)) } })
+        assertEquals(400, status { client.put("$base/files/$id?name=a.bin&offset=10&sha256=nothex") { bearerAuth(token); setBody(ByteArray(1000)) } })
+        assertEquals("MissingHashException", await("file.failed").fields["error"])
+        assertTrue(inbox.listFiles().orEmpty().none { it.name == "a.bin" })
+    }
+
+    @Test fun longNonLatinNameIsKept() = runBlocking<Unit> {
+        val token = pair()
+        val id = UUID.randomUUID().toString()
+        val name = "文".repeat(150) + ".txt" // 454 bytes: over Linux's 255-byte limit before the cap
+        assertEquals(204, status { client.put("$base/files/$id") { url.parameters.append("name", name); bearerAuth(token); setBody(ByteArray(1000)) } })
+        val kept = inbox.listFiles().orEmpty().single { it.name.endsWith(".txt") }
+        assertTrue(kept.name.encodeToByteArray().size <= 240)
+        assertEquals(1000, kept.length())
+    }
+
     @Test fun diskFillingUpMidUploadIsCaught() = runBlocking<Unit> {
         val token = pair()
         val id = UUID.randomUUID().toString()

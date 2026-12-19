@@ -2,6 +2,7 @@ package dev.emili.landrop.core
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 import kotlin.test.assertNull
 
 class PairingLinkTest {
@@ -31,5 +32,20 @@ class PairingLinkTest {
         assertEquals("bashrc", sanitizeFileName(".bashrc"))
         assertEquals("file", sanitizeFileName("..."))
         assertEquals("a b.pdf", sanitizeFileName("C:\\x\\a b.pdf"))
+    }
+
+    @Test fun capsFileNamesInBytes() {
+        val ascii = "a".repeat(300) + ".pdf"
+        assertEquals(MAX_FILE_NAME_BYTES, sanitizeFileName(ascii).encodeToByteArray().size)
+        assertTrue(sanitizeFileName(ascii).endsWith(".pdf"))
+        // 3 bytes per character: 200 characters used to pass and made a 600-byte name
+        val chinese = sanitizeFileName("文".repeat(200) + ".txt")
+        assertTrue(chinese.encodeToByteArray().size <= MAX_FILE_NAME_BYTES)
+        assertTrue(chinese.startsWith("文文") && chinese.endsWith(".txt"))
+        // 4-byte emoji (surrogate pairs) are never split
+        val emoji = sanitizeFileName("😀".repeat(100))
+        assertTrue(emoji.encodeToByteArray().size <= MAX_FILE_NAME_BYTES)
+        assertEquals(emoji, emoji.encodeToByteArray().decodeToString())
+        assertEquals("short.jpg", sanitizeFileName("short.jpg"))
     }
 }

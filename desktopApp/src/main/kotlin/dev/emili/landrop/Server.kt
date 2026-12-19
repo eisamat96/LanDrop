@@ -338,6 +338,11 @@ fun Application.landropModule(ctx: ServerContext) {
                         "direction" to "in", "size" to total, "error" to e::class.simpleName,
                     )
                 }
+                // A resumed upload joins bytes from two attempts: never keep one without the whole file's hash to check it
+                if (offset > 0 && expected == null) {
+                    failed(MissingHashException())
+                    return@withPeer call.refuse(HttpStatusCode.BadRequest, ctx)
+                }
                 // One upload per item: a retry ends the attempt before it (often a dead connection) and waits for it to let go of the part
                 val result = try {
                     ctx.uploads.exclusive(id, stop = { cut.set(true); connection?.close() }) {
@@ -430,6 +435,7 @@ private class IncompleteUploadException(received: Long, remaining: Long?) :
     IllegalStateException("Incomplete upload: $received of ${remaining ?: "?"} bytes")
 private class HashMismatchException : Exception("The upload doesn't match the phone's hash")
 private class UploadBusyException : Exception("An earlier upload of this item didn't stop")
+private class MissingHashException : Exception("Resumed upload without a valid sha256")
 private class OffsetMismatchException : Exception("Resume offset doesn't match the kept part")
 private class Received(val file: File, val sha256: String)
 
