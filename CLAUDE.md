@@ -1,11 +1,10 @@
 # CLAUDE.md
 
-Notes for agents. Plan and progress: `~/Vault/projects/landrop/2026-10-31-landrop-plan.md`.
-Project note: `~/Vault/projects/landrop/landrop.md`. Build conventions copied from `~/Code/mediastream-kmp`.
+Notes for AI coding agents working on this repo. User-facing docs: `README.md`.
 
 ## Build and run
 
-- `export JAVA_HOME=~/.local/share/JetBrains/Toolbox/apps/android-studio/jbr` before `./gradlew`.
+- Gradle needs JDK 17+ (`JAVA_HOME`); packaging provisions Temurin 25 through the foojay toolchain resolver.
 - Run the desktop with scratch data, never the real identity:
   `XDG_DATA_HOME=<scratch>/appdata ./gradlew :desktopApp:run`; kill with `pkill -f "dev.emili.landrop.[M]ainKt"`.
 - Emulator reaches the host at `10.0.2.2:47820`.
@@ -31,7 +30,7 @@ Project note: `~/Vault/projects/landrop/landrop.md`. Build conventions copied fr
 - Drive a running desktop from scripts: `landrop --send`, `--send-file`, `--pair-link` (D-Bus).
 - Android: POST_NOTIFICATIONS checks must be guarded with SDK >= 33. Keep `mipmap-anydpi-v26`
   (AAPT rejects the adaptive icon in plain `mipmap-anydpi` despite lint's ObsoleteSdkInt hint).
-- Emulator: ask first. gnome-shell crashed twice with an emulator window open (see vault pending.md).
+- Emulator: ask the user first.
 - Network calls from UI must be in `withContext(Dispatchers.IO)`.
 - Android 17 (API 37) local network protection: LAN connections need the runtime permission
   `ACCESS_LOCAL_NETWORK` (Nearby devices group). Without it sockets fail even though `adb shell nc` works.
@@ -78,5 +77,4 @@ Project note: `~/Vault/projects/landrop/landrop.md`. Build conventions copied fr
 - A collapsed `/wait` can outlive the app by 25 s, so a "connected" phone is pinged after 8 s if it hasn't called `/outbox`.
 
 ## Packaged launcher
-- jpackage's launcher segfaults in `setenv` when new pipes are 8 KB (user over `fs.pipe-user-pages-soft`, e.g. a Proton game with hundreds of
-  wineserver pipes): it passes ~12 KB of config through one. Not our code; run the runtime's classes with a matching JDK's `java` to test meanwhile.
+- jpackage's launcher segfaults in `setenv` when new pipes are 8 KB (user over `fs.pipe-user-pages-soft`, e.g. a process holding hundreds of pipes): it passes ~12 KB of config through one. Not our code; run the runtime's classes with a matching JDK's `java` to test meanwhile.
