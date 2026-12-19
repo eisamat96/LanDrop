@@ -51,6 +51,7 @@ Notes for AI coding agents working on this repo. User-facing docs: `README.md`.
   replaces Scaffold there: it draws the scrims, blocks taps under the bars and must set `LocalContentColor` (text is black in dark theme otherwise).
 - The status pill is the only sync feedback on the phone (no toast for pull / pill / drawer syncs). Pinned statuses (identity changed, unauthorized)
   never collapse: they need the user.
+- README screenshots: `SHOTS_OUT=$PWD/docs/screenshots ./gradlew :desktopApp:test --tests '*ReadmeShots' --rerun` (sample data only; skipped without `SHOTS_OUT`).
 - Check UI without a device: render `PhoneScreen` / `DesktopScreen` in an `ImageComposeScene` from a throwaway desktopApp test, light and dark, empty and full.
   Desktop keyboard behaviour is covered by `DesktopScreenTest` (Compose UI test); the `LANDROP_SHOT_DIR` key injector only works while the window has OS focus.
 

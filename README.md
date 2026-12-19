@@ -3,6 +3,18 @@
 Send text, links and files between an Android phone and a Linux desktop over your home network.
 No cloud, no account: items go straight from one device to the other and never leave the LAN.
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/desktop-dark.png">
+    <img src="docs/screenshots/desktop-light.png" alt="LanDrop desktop window: history grouped by day, a file being sent" width="560">
+  </picture>
+  &nbsp;
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/phone-dark.png">
+    <img src="docs/screenshots/phone-light.png" alt="LanDrop phone app: the same history" width="240">
+  </picture>
+</p>
+
 - **Desktop** (tray app): drag files, folders, text or links onto the window, type a message, or send the
   clipboard from the tray or a keyboard shortcut. Received files go to `~/Downloads/LanDrop`.
 - **Phone**: share anything to LanDrop from the share sheet (the paired desktop shows up as a direct-share
